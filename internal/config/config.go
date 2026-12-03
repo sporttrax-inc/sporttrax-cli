@@ -17,6 +17,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -98,12 +99,23 @@ func hostOf(apiURL string) string {
 	return u.Host
 }
 
+// hostnameOf strips an optional :port from a host string.
+func hostnameOf(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return h
+	}
+	return host
+}
+
 // IsBuiltinHost reports whether host belongs to a stock environment. Those
 // deployments have real certificates, so a request to relax TLS
-// verification for one of them is always a mistake or an attack.
+// verification for one of them is always a mistake or an attack. Compares
+// hostnames without port so explicit default ports (e.g. sporttrax.com:443)
+// cannot bypass the check.
 func IsBuiltinHost(host string) bool {
+	target := hostnameOf(host)
 	for _, env := range Builtin() {
-		if h := hostOf(env.APIURL); h != "" && strings.EqualFold(h, host) {
+		if h := hostnameOf(hostOf(env.APIURL)); h != "" && strings.EqualFold(h, target) {
 			return true
 		}
 	}

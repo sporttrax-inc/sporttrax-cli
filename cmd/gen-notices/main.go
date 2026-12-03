@@ -31,6 +31,14 @@ var licenseNames = []string{
 	"COPYING", "COPYING.txt", "LICENSE-MIT", "LICENSE-APACHE",
 }
 
+// readmeLicenseModules lists specific module@version releases whose
+// upstream archive omits a standalone LICENSE file and declares the
+// license inside README.md instead. Keyed by exact version so any new or
+// updated unattributed dependency still fails loudly until reviewed.
+var readmeLicenseModules = map[string]bool{
+	"github.com/mattn/go-localereader@v0.0.1": true,
+}
+
 func main() {
 	out := flag.String("out", "THIRD_PARTY_NOTICES.md", "output file")
 	pkg := flag.String("pkg", "./cmd/sporttrax", "package whose link-time dependencies are listed")
@@ -49,37 +57,49 @@ func main() {
 	if len(missing) > 0 {
 		fail(fmt.Errorf("no license file found for: %s", strings.Join(missing, ", ")))
 	}
-	if err := os.WriteFile(*out, []byte(doc), 0o600); err != nil {
+	if err := os.WriteFile(*out, []byte(doc), 0o644); err != nil { //nolint:gosec // public license notice file tracked in git and shipped in release archives
 		fail(err)
 	}
 	fmt.Printf("third-party notices for %d modules written to %s\n", len(mods), *out)
 }
 
-// linkedModules returns the modules contributing code to pkg's binary,
-// deduplicated and sorted. Test-only dependencies are excluded: they are
-// not distributed, so they carry no notice obligation.
-func linkedModules(pkg string) ([]module, error) {
-	//nolint:gosec // build-time generator: pkg is a --pkg flag set by a developer running `make notices`, never remote input, and it is passed as an argv element rather than through a shell
-	cmd := exec.Command("go", "list", "-deps",
-		"-f", "{{with .Module}}{{.Path}}\t{{.Version}}\t{{.Dir}}{{end}}", pkg)
-	cmd.Stderr = os.Stderr
-	outBytes, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("go list: %w", err)
-	}
+type target struct {
+	goos   string
+	goarch string
+}
 
+// releaseTargets mirrors .goreleaser.yaml so the generated notices cover
+// every platform-conditional module (e.g. wincred on Windows, dbus on
+// Linux) and produce the exact same file regardless of the host OS running
+// `make notices`.
+var releaseTargets = []target{
+	{"darwin", "amd64"},
+	{"darwin", "arm64"},
+	{"linux", "amd64"},
+	{"linux", "arm64"},
+	{"windows", "amd64"},
+	{"windows", "arm64"},
+}
+
+// linkedModules returns the union of modules contributing code to pkg
+// across all releaseTargets, deduplicated and sorted. Test-only
+// dependencies are excluded: they are not distributed, so they carry no
+// notice obligation.
+func linkedModules(pkg string) ([]module, error) {
 	self, err := selfModule()
 	if err != nil {
 		return nil, err
 	}
 
 	seen := map[string]module{}
-	for _, line := range strings.Split(string(outBytes), "\n") {
-		fields := strings.Split(strings.TrimSpace(line), "\t")
-		if len(fields) != 3 || fields[0] == "" || fields[0] == self {
-			continue // stdlib has no module; skip our own code too
+	for _, t := range releaseTargets {
+		mods, err := linkedModulesFor(pkg, self, t)
+		if err != nil {
+			return nil, fmt.Errorf("%s/%s: %w", t.goos, t.goarch, err)
 		}
-		seen[fields[0]] = module{Path: fields[0], Version: fields[1], Dir: fields[2]}
+		for _, m := range mods {
+			seen[m.Path] = m
+		}
 	}
 
 	mods := make([]module, 0, len(seen))
@@ -87,6 +107,28 @@ func linkedModules(pkg string) ([]module, error) {
 		mods = append(mods, m)
 	}
 	sort.Slice(mods, func(i, j int) bool { return mods[i].Path < mods[j].Path })
+	return mods, nil
+}
+
+func linkedModulesFor(pkg, self string, t target) ([]module, error) {
+	//nolint:gosec // build-time generator: pkg is a --pkg flag set by a developer running `make notices`, never remote input, and it is passed as an argv element rather than through a shell
+	cmd := exec.Command("go", "list", "-deps",
+		"-f", "{{with .Module}}{{.Path}}\t{{.Version}}\t{{.Dir}}{{end}}", pkg)
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+t.goos, "GOARCH="+t.goarch)
+	cmd.Stderr = os.Stderr
+	outBytes, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("go list: %w", err)
+	}
+
+	var mods []module
+	for _, line := range strings.Split(string(outBytes), "\n") {
+		fields := strings.Split(strings.TrimSpace(line), "\t")
+		if len(fields) != 3 || fields[0] == "" || fields[0] == self {
+			continue // stdlib has no module; skip our own code too
+		}
+		mods = append(mods, module{Path: fields[0], Version: fields[1], Dir: fields[2]})
+	}
 	return mods, nil
 }
 
@@ -116,7 +158,7 @@ edit it by hand. The license of the sporttrax CLI itself is in
 
 `)
 	for _, m := range mods {
-		texts, err := licenseTexts(m.Dir)
+		texts, err := licenseTexts(m)
 		if err != nil {
 			return "", nil, err
 		}
@@ -126,7 +168,12 @@ edit it by hand. The license of the sporttrax CLI itself is in
 		}
 		fmt.Fprintf(&b, "---\n\n## %s\n\nVersion: %s\n\n", m.Path, m.Version)
 		for _, t := range texts {
-			fmt.Fprintf(&b, "### %s\n\n```\n%s\n```\n\n", t.name, strings.TrimRight(t.body, "\n"))
+			body := strings.TrimRight(t.body, "\n")
+			fence := "```"
+			if strings.Contains(body, "```") {
+				fence = "````"
+			}
+			fmt.Fprintf(&b, "### %s\n\n%s\n%s\n%s\n\n", t.name, fence, body, fence)
 		}
 	}
 	return b.String(), missing, nil
@@ -139,13 +186,13 @@ type licenseText struct {
 
 // licenseTexts collects the license (and any NOTICE) shipped in a module
 // directory.
-func licenseTexts(dir string) ([]licenseText, error) {
-	if dir == "" {
+func licenseTexts(m module) ([]licenseText, error) {
+	if m.Dir == "" {
 		return nil, nil
 	}
 	var texts []licenseText
 	for _, name := range licenseNames {
-		body, err := readIfPresent(filepath.Join(dir, name))
+		body, err := readIfPresent(filepath.Join(m.Dir, name))
 		if err != nil {
 			return nil, err
 		}
@@ -154,8 +201,17 @@ func licenseTexts(dir string) ([]licenseText, error) {
 			break // one license file per module is the norm
 		}
 	}
+	if len(texts) == 0 && readmeLicenseModules[m.Path+"@"+m.Version] {
+		body, err := readIfPresent(filepath.Join(m.Dir, "README.md"))
+		if err != nil {
+			return nil, err
+		}
+		if body != "" {
+			texts = append(texts, licenseText{name: "README.md", body: body})
+		}
+	}
 	for _, name := range []string{"NOTICE", "NOTICE.txt"} {
-		body, err := readIfPresent(filepath.Join(dir, name))
+		body, err := readIfPresent(filepath.Join(m.Dir, name))
 		if err != nil {
 			return nil, err
 		}

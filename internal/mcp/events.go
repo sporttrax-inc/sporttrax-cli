@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strconv"
 
@@ -49,6 +50,14 @@ func registerEventTools(s *sdk.Server, client *api.Client) {
 			"one base_event_id. Use list_base_events for the ungendered catalog, and get_event for a " +
 			"single known ID.",
 	}, func(ctx context.Context, req *sdk.CallToolRequest, args listEventsArgs) (*sdk.CallToolResult, any, error) {
+		for field, v := range map[string]int64{
+			"base_event_id":  args.BaseEventID,
+			"multi_event_id": args.MultiEventID,
+		} {
+			if v < 0 {
+				return nil, nil, fmt.Errorf("invalid %s %d: must be a positive number", field, v)
+			}
+		}
 		query := url.Values{}
 		if args.Gender != "" {
 			query.Set("filter[gender]", args.Gender)
@@ -73,6 +82,9 @@ func registerEventTools(s *sdk.Server, client *api.Client) {
 		Description: "Fetch one gendered event by its numeric ID. Returns the full event record as " +
 			"JSON, including the base_event_id it instantiates.",
 	}, func(ctx context.Context, req *sdk.CallToolRequest, args getEventArgs) (*sdk.CallToolResult, any, error) {
+		if err := validateID("id", args.ID); err != nil {
+			return nil, nil, err
+		}
 		raw, err := client.GetRaw(ctx, "/events/"+strconv.FormatInt(args.ID, 10))
 		if err != nil {
 			return nil, nil, err

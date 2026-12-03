@@ -86,6 +86,13 @@ func runMeetList(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
+	for _, flag := range []string{"from", "to"} {
+		if v, _ := cmd.Flags().GetString(flag); v != "" {
+			if err := validateDate(flag, v); err != nil {
+				return err
+			}
+		}
+	}
 
 	query := url.Values{}
 	for flag, param := range map[string]string{
@@ -101,6 +108,7 @@ func runMeetList(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	warnLimitAll(cmd, limit)
 	res, err := newClient(cmd, env, token).List(cmd.Context(), "/meets", query, limit)
 	if err != nil {
 		return err
@@ -140,9 +148,9 @@ func runMeetList(cmd *cobra.Command, args []string) error {
 }
 
 func runMeetView(cmd *cobra.Command, args []string) error {
-	id, err := strconv.ParseInt(args[0], 10, 64)
+	id, err := parseID("meet", args[0])
 	if err != nil {
-		return fmt.Errorf("invalid meet id %q: must be a number", args[0])
+		return err
 	}
 	env, err := environment(cmd)
 	if err != nil {
@@ -199,13 +207,10 @@ func isStateCode(s string) bool {
 	return true
 }
 
-// parseLimit reads --limit: a positive count, or "all" (0 = deplete) with
-// a rate-limit warning.
+// parseLimit reads --limit: a positive count, or "all" (0 = deplete).
 func parseLimit(cmd *cobra.Command) (int, error) {
 	s, _ := cmd.Flags().GetString("limit")
 	if s == "all" {
-		fmt.Fprintln(cmd.ErrOrStderr(),
-			"fetching all pages — note the API rate limit (15 req/min for non-admin accounts)")
 		return 0, nil
 	}
 	n, err := strconv.Atoi(s)
@@ -213,6 +218,15 @@ func parseLimit(cmd *cobra.Command) (int, error) {
 		return 0, fmt.Errorf("invalid --limit %q: must be a positive number or \"all\"", s)
 	}
 	return n, nil
+}
+
+// warnLimitAll emits the rate-limit notice right before depleting all
+// pages, after all flag validation has succeeded.
+func warnLimitAll(cmd *cobra.Command, limit int) {
+	if limit == 0 {
+		fmt.Fprintln(cmd.ErrOrStderr(),
+			"fetching all pages — note the API rate limit (15 req/min for non-admin accounts)")
+	}
 }
 
 // dateOf renders a timestamp as its date for list columns. The API emits
@@ -228,19 +242,44 @@ func dateOf(timestamp string) string {
 	return timestamp
 }
 
+// parseID parses a positive numeric resource ID.
+func parseID(resource, raw string) (int64, error) {
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s id %q: must be a number", resource, raw)
+	}
+	if id < 1 {
+		return 0, fmt.Errorf("invalid %s id %q: must be a positive number", resource, raw)
+	}
+	return id, nil
+}
+
+// validateDate rejects date filters that are not real YYYY-MM-DD calendar
+// dates before any API request is made.
+func validateDate(flag, value string) error {
+	if _, err := time.Parse("2006-01-02", value); err != nil {
+		return fmt.Errorf("invalid --%s %q: must be YYYY-MM-DD", flag, value)
+	}
+	return nil
+}
+
 func venueOf(v *api.Venue) string {
 	if v == nil {
 		return ""
 	}
-	s := v.Name
-	if v.City != "" {
-		if s != "" {
-			s += " — "
-		}
-		s += v.City
-		if v.StateCode != "" {
-			s += ", " + v.StateCode
+	loc := v.City
+	if v.StateCode != "" {
+		if loc != "" {
+			loc += ", " + v.StateCode
+		} else {
+			loc = v.StateCode
 		}
 	}
-	return s
+	if v.Name == "" {
+		return loc
+	}
+	if loc == "" {
+		return v.Name
+	}
+	return v.Name + " — " + loc
 }

@@ -54,6 +54,8 @@ func listResultsSchema() (*jsonschema.Schema, error) {
 	schema.Properties["level"].Enum = enumOf(api.Levels...)
 	schema.Properties["round"].Enum = enumOf(api.Rounds...)
 	schema.Properties["sort"].Enum = enumOf(api.ResultSorts...)
+	schema.Properties["from"].Pattern = datePattern
+	schema.Properties["to"].Pattern = datePattern
 	return schema, nil
 }
 
@@ -79,8 +81,26 @@ func registerResultTools(s *sdk.Server, client *api.Client) {
 			"(narrower within-flight positions), points, is_official, is_valid. Use get_result for a " +
 			"single known ID.",
 	}, func(ctx context.Context, req *sdk.CallToolRequest, args listResultsArgs) (*sdk.CallToolResult, any, error) {
+		for field, v := range map[string]int64{
+			"meet_id":       args.MeetID,
+			"athlete_id":    args.AthleteID,
+			"team_id":       args.TeamID,
+			"event_id":      args.EventID,
+			"base_event_id": args.BaseEventID,
+		} {
+			if v < 0 {
+				return nil, nil, fmt.Errorf("invalid %s %d: must be a positive number", field, v)
+			}
+		}
 		if args.MeetID <= 0 && args.AthleteID <= 0 && args.TeamID <= 0 {
 			return nil, nil, fmt.Errorf("at least one anchor is required: meet_id, athlete_id, or team_id")
+		}
+		for field, v := range map[string]string{"from": args.From, "to": args.To} {
+			if v != "" {
+				if err := validateDate(field, v); err != nil {
+					return nil, nil, err
+				}
+			}
 		}
 		query := url.Values{}
 		for param, v := range map[string]int64{
@@ -133,6 +153,9 @@ func registerResultTools(s *sdk.Server, client *api.Client) {
 		Description: "Fetch one competition result by its numeric ID. Returns the full result " +
 			"record as JSON, including the mark, athlete, team, and placement details.",
 	}, func(ctx context.Context, req *sdk.CallToolRequest, args getResultArgs) (*sdk.CallToolResult, any, error) {
+		if err := validateID("id", args.ID); err != nil {
+			return nil, nil, err
+		}
 		raw, err := client.GetRaw(ctx, "/results/"+strconv.FormatInt(args.ID, 10))
 		if err != nil {
 			return nil, nil, err

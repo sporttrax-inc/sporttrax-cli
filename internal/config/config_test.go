@@ -92,3 +92,27 @@ func TestUnknownEnvironmentListsKnown(t *testing.T) {
 		}
 	}
 }
+
+func TestIsBuiltinHostIgnoresPort(t *testing.T) {
+	for _, host := range []string{
+		"sporttrax.com",
+		"sporttrax.com:443",
+		"SPORTTRAX.COM:443",
+		"staging.sporttrax.com:443",
+		"testing.sporttrax.com:8443",
+	} {
+		if !IsBuiltinHost(host) {
+			t.Errorf("IsBuiltinHost(%q) = false, want true", host)
+		}
+	}
+	for _, host := range []string{
+		"example.com",
+		"example.com:443",
+		"evil-sporttrax.com:443",
+		"localhost:8555",
+	} {
+		if IsBuiltinHost(host) {
+			t.Errorf("IsBuiltinHost(%q) = true, want false", host)
+		}
+	}
+}

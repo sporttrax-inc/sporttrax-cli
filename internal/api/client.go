@@ -51,7 +51,10 @@ type Client struct {
 // New returns a Client for baseURL authenticating with token. insecure
 // skips TLS certificate verification for self-signed dev instances.
 func New(baseURL, token string, insecure bool) *Client {
-	httpClient := &http.Client{Timeout: 30 * time.Second}
+	httpClient := &http.Client{
+		Timeout:       30 * time.Second,
+		CheckRedirect: checkRedirect,
+	}
 	if insecure {
 		httpClient.Transport = &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // the single sanctioned insecure site (CLAUDE.md): per-env or --insecure opt-in for self-signed dev certs
@@ -64,7 +67,27 @@ func New(baseURL, token string, insecure bool) *Client {
 	}
 }
 
-// Host returns the host portion of the client's base URL.
+var errRedirectRefused = errors.New("redirect refused")
+
+// checkRedirect keeps redirects within the same host and refuses scheme
+// downgrades (https -> http), preserving the CLI's HTTPS-only and
+// host-scoped token-egress guarantees.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after 10 redirects: %w", errRedirectRefused)
+	}
+	origin := via[0].URL
+	if strings.EqualFold(origin.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+		return fmt.Errorf("refusing redirect that downgrades %s to %s: %w", origin.Scheme, req.URL.Scheme, errRedirectRefused)
+	}
+	if !strings.EqualFold(origin.Host, req.URL.Host) {
+		return fmt.Errorf("refusing cross-host redirect from %s to %s: %w", origin.Host, req.URL.Host, errRedirectRefused)
+	}
+	return nil
+}
+
+// Host returns the normalized (lowercase) host portion of the client's
+// base URL.
 func Host(baseURL string) (string, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil {
@@ -73,7 +96,7 @@ func Host(baseURL string) (string, error) {
 	if u.Host == "" {
 		return "", fmt.Errorf("invalid API URL %q: missing host (did you include https://?)", baseURL)
 	}
-	return u.Host, nil
+	return strings.ToLower(u.Host), nil
 }
 
 // IsLoopbackHost reports whether host (with or without a port) is the local
@@ -103,6 +126,12 @@ func ValidateBaseURL(baseURL string) error {
 	}
 	if u.Host == "" {
 		return fmt.Errorf("invalid API URL %q: missing host (did you include https://?)", baseURL)
+	}
+	if u.User != nil {
+		return fmt.Errorf("invalid API URL %q: credentials in URL are not allowed", baseURL)
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("invalid API URL %q: query strings and fragments are not allowed in a base URL", baseURL)
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "https":
@@ -156,6 +185,9 @@ func (c *Client) Get(ctx context.Context, path string, query url.Values, out any
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if errors.Is(err, errRedirectRefused) {
+				return err
 			}
 			c.logf("GET %s failed after %s: %v", u, time.Since(start).Round(time.Millisecond), err)
 			if attempt < maxAttempts {
@@ -311,7 +343,7 @@ func statusError(code int, header http.Header, body io.Reader) error {
 }
 
 func retryAfter(resp *http.Response) time.Duration {
-	if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 {
+	if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s >= 0 {
 		return time.Duration(s) * time.Second
 	}
 	return 2 * time.Second

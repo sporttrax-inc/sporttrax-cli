@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -224,5 +225,203 @@ func TestAuthLoginRejectsBadToken(t *testing.T) {
 	_, _, err := runCommand(t, "--api-url", srv.URL, "auth", "login", "--with-token")
 	if err == nil || !strings.Contains(err.Error(), "validation failed") {
 		t.Fatalf("bad token must fail login, got %v", err)
+	}
+}
+
+func TestAuthStatusCSVMasksToken(t *testing.T) {
+	setupCLITest(t)
+	const secret = "12|supersecrettokenvalue"
+	t.Setenv("SPORTTRAX_API_TOKEN", secret)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/public-api/v1/me", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"user": {"id": 42, "name": "Jeff Hansen", "role": "admin"},
+			"rate_limit": {"per_minute": null, "per_day": null}}`)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	out, _, err := runCommand(t, "--api-url", srv.URL, "auth", "status", "--csv")
+	if err != nil {
+		t.Fatalf("auth status --csv: %v", err)
+	}
+	if strings.Contains(out, secret) {
+		t.Fatalf("auth status --csv leaked raw plaintext token:\n%s", out)
+	}
+	rows, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+	if err != nil {
+		t.Fatalf("invalid CSV: %v\n%s", err, out)
+	}
+	got := map[string]string{}
+	for _, r := range rows[1:] {
+		got[r[0]] = r[1]
+	}
+	if got["Token"] != auth.Mask(secret) {
+		t.Fatalf("CSV Token = %q, want masked %q", got["Token"], auth.Mask(secret))
+	}
+	if got["Logged in"] != "true" || got["Valid"] != "true" {
+		t.Fatalf("unexpected CSV fields: %v", got)
+	}
+}
+
+func TestAuthStatusCSVWhenLoggedOut(t *testing.T) {
+	setupCLITest(t)
+	t.Setenv("SPORTTRAX_API_TOKEN", "")
+	srv := stubMeAPI(t)
+
+	out, _, err := runCommand(t, "--api-url", srv.URL, "auth", "status", "--csv")
+	if !errors.Is(err, auth.ErrNotFound) {
+		t.Fatalf("want auth.ErrNotFound, got %v", err)
+	}
+	rows, csvErr := csv.NewReader(strings.NewReader(out)).ReadAll()
+	if csvErr != nil {
+		t.Fatalf("logged-out --csv must still emit valid CSV: %v\n%s", csvErr, out)
+	}
+	if len(rows) < 2 || rows[0][0] != "field" || rows[0][1] != "value" {
+		t.Fatalf("unexpected CSV header: %v", rows)
+	}
+	got := map[string]string{}
+	for _, r := range rows[1:] {
+		got[r[0]] = r[1]
+	}
+	if got["Logged in"] != "false" || got["Valid"] != "false" {
+		t.Fatalf("unexpected logged-out CSV fields: %v", got)
+	}
+}
+
+func TestAuthOutputSanitizesServerText(t *testing.T) {
+	setupCLITest(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/public-api/v1/me", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"user": {"id": 42, "name": "Evil\u001b[2J\u001b]0;pwned\u0007 User", "role": "admin"}}`)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	out, _, err := runCommand(t, "--api-url", srv.URL, "auth", "status")
+	if err != nil {
+		t.Fatalf("auth status: %v", err)
+	}
+	if strings.ContainsRune(out, 0x1b) {
+		t.Fatalf("auth status passed escape sequence through: %q", out)
+	}
+	if !strings.Contains(out, "Evil User (admin)") {
+		t.Fatalf("unexpected sanitized user in auth status: %q", out)
+	}
+
+	t.Setenv("SPORTTRAX_API_TOKEN", "")
+	rootCmd.SetIn(strings.NewReader("test-token\n"))
+	defer rootCmd.SetIn(nil)
+	out, _, err = runCommand(t, "--api-url", srv.URL, "auth", "login", "--with-token")
+	if err != nil {
+		t.Fatalf("auth login: %v", err)
+	}
+	if strings.ContainsRune(out, 0x1b) {
+		t.Fatalf("auth login passed escape sequence through: %q", out)
+	}
+}
+
+func TestAPIURLDoesNotInheritInsecureFromEnv(t *testing.T) {
+	setupCLITest(t)
+	srv := stubMeAPI(t)
+
+	cfgDir := os.Getenv("XDG_CONFIG_HOME") + "/sporttrax-cli"
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := fmt.Sprintf("environments:\n  local:\n    api_url: %s\n    insecure: true\n", srv.URL)
+	if err := os.WriteFile(cfgDir+"/config.yaml", []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SPORTTRAX_ENV", "local")
+
+	// Overriding with --api-url to production must not inherit insecure: true
+	// from SPORTTRAX_ENV=local (which would otherwise fail checkInsecure).
+	_, stderr, err := runCommand(t, "--api-url", "https://sporttrax.com", "auth", "logout")
+	if err != nil {
+		t.Fatalf("--api-url inherited insecure from SPORTTRAX_ENV: %v", err)
+	}
+	if strings.Contains(stderr, "TLS certificate verification") {
+		t.Fatalf("unexpected TLS warning: %s", stderr)
+	}
+}
+
+func TestEnvVarsResolvedAtRuntime(t *testing.T) {
+	setupCLITest(t)
+	srv := stubMeAPI(t)
+	t.Setenv("SPORTTRAX_API_URL", srv.URL)
+	t.Setenv("SPORTTRAX_DEBUG", "1")
+
+	out, stderr, err := runCommand(t, "auth", "status")
+	if err != nil {
+		t.Fatalf("auth status with runtime env vars: %v", err)
+	}
+	if !strings.Contains(out, "Jeff Hansen (admin)") {
+		t.Fatalf("SPORTTRAX_API_URL was not honored at runtime:\n%s", out)
+	}
+	if !strings.Contains(stderr, "[debug] GET") {
+		t.Fatalf("SPORTTRAX_DEBUG was not honored at runtime:\n%s", stderr)
+	}
+}
+
+func TestAuthAndMCPRejectStrayArgsAndStructuredFlags(t *testing.T) {
+	setupCLITest(t)
+	srv := stubMeAPI(t)
+
+	for _, args := range [][]string{
+		{"auth", "login", "stray"},
+		{"auth", "status", "stray"},
+		{"auth", "logout", "stray"},
+		{"mcp", "stray"},
+	} {
+		_, _, err := runCommand(t, append([]string{"--api-url", srv.URL}, args...)...)
+		if err == nil {
+			t.Errorf("%v should reject stray positional argument", args)
+		}
+	}
+
+	for _, args := range [][]string{
+		{"auth", "login", "--json"},
+		{"auth", "login", "--csv"},
+		{"auth", "logout", "--json"},
+		{"auth", "logout", "--csv"},
+		{"mcp", "--json"},
+		{"mcp", "--csv"},
+	} {
+		_, _, err := runCommand(t, append([]string{"--api-url", srv.URL}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "not supported") {
+			t.Errorf("%v should reject unsupported structured output flag, got %v", args, err)
+		}
+	}
+}
+
+func TestInsecureRefusedForBuiltinHostWithExplicitPort(t *testing.T) {
+	setupCLITest(t)
+
+	_, _, err := runCommand(t, "--api-url", "https://sporttrax.com:443", "--insecure", "auth", "status")
+	if err == nil || !strings.Contains(err.Error(), "refusing to disable TLS") {
+		t.Fatalf("sporttrax.com:443 --insecure must be refused, got %v", err)
+	}
+}
+
+func TestAuthLoginReadsInjectedStdinWithoutFlag(t *testing.T) {
+	setupCLITest(t)
+	srv := stubMeAPI(t)
+	t.Setenv("SPORTTRAX_API_TOKEN", "")
+
+	rootCmd.SetIn(strings.NewReader("test-token\n"))
+	defer rootCmd.SetIn(nil)
+	out, _, err := runCommand(t, "--api-url", srv.URL, "auth", "login")
+	if err != nil {
+		t.Fatalf("auth login with piped SetIn: %v", err)
+	}
+	if !strings.Contains(out, "Logged in to") {
+		t.Fatalf("unexpected login output:\n%s", out)
 	}
 }

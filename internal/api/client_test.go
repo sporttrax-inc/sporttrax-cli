@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestGetSendsIdentificationHeaders(t *testing.T) {
@@ -124,6 +126,9 @@ func TestValidateBaseURLRefusesPlaintext(t *testing.T) {
 		"http://192.168.1.10:8555",
 		"ftp://sporttrax.com",
 		"sporttrax.com",
+		"https://user:pass@sporttrax.com",
+		"https://sporttrax.com?foo=bar",
+		"https://sporttrax.com#frag",
 	}
 	for _, u := range bad {
 		if err := ValidateBaseURL(u); err == nil {
@@ -195,5 +200,124 @@ func TestListReportsHasMore(t *testing.T) {
 	}
 	if len(res.Items) != 3 || res.HasMore {
 		t.Fatalf("want 3 items with HasMore=false, got %d/%v", len(res.Items), res.HasMore)
+	}
+}
+
+func TestHostNormalizesCase(t *testing.T) {
+	got, err := Host("https://SportTrax.COM:8443/path")
+	if err != nil {
+		t.Fatalf("Host: %v", err)
+	}
+	if got != "sporttrax.com:8443" {
+		t.Fatalf("Host = %q, want sporttrax.com:8443", got)
+	}
+}
+
+func TestGetRefusesCrossHostRedirect(t *testing.T) {
+	var originHits, targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer target.Close()
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		originHits.Add(1)
+		http.Redirect(w, r, target.URL+"/public-api/v1/meets", http.StatusFound)
+	}))
+	defer origin.Close()
+
+	err := New(origin.URL, "secret-token", false).Get(context.Background(), "/meets", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "cross-host redirect") {
+		t.Fatalf("want cross-host redirect refusal, got %v", err)
+	}
+	if originHits.Load() != 1 {
+		t.Fatalf("refused redirect must not be retried, got %d origin requests", originHits.Load())
+	}
+	if targetHits.Load() != 0 {
+		t.Fatalf("redirect target must never be contacted, got %d hits", targetHits.Load())
+	}
+}
+
+func TestGetRefusesHTTPSDowngradeRedirect(t *testing.T) {
+	var httpHits atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpHits.Add(1)
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer plain.Close()
+
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Redirect to http:// on the same host to test scheme downgrade
+		// specifically (distinct from cross-host).
+		downgraded := "http://" + r.Host + "/public-api/v1/meets"
+		http.Redirect(w, r, downgraded, http.StatusFound)
+	}))
+	defer tlsSrv.Close()
+
+	c := New(tlsSrv.URL, "secret-token", true)
+	err := c.Get(context.Background(), "/meets", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "downgrades") {
+		t.Fatalf("want scheme-downgrade refusal, got %v", err)
+	}
+	if httpHits.Load() != 0 {
+		t.Fatalf("plaintext target must never be contacted, got %d hits", httpHits.Load())
+	}
+}
+
+func TestGetAllowsSameHostRedirect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/public-api/v1/old" {
+			http.Redirect(w, r, "/public-api/v1/new", http.StatusMovedPermanently)
+			return
+		}
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	var out map[string]bool
+	if err := New(srv.URL, "t", false).Get(context.Background(), "/old", nil, &out); err != nil {
+		t.Fatalf("same-host redirect should succeed: %v", err)
+	}
+	if !out["ok"] {
+		t.Fatalf("unexpected payload: %v", out)
+	}
+}
+
+func TestRetryAfterParsing(t *testing.T) {
+	for header, want := range map[string]time.Duration{
+		"0":   0,
+		"5":   5 * time.Second,
+		"-1":  2 * time.Second,
+		"abc": 2 * time.Second,
+		"":    2 * time.Second,
+	} {
+		resp := &http.Response{Header: http.Header{}}
+		if header != "" {
+			resp.Header.Set("Retry-After", header)
+		}
+		if got := retryAfter(resp); got != want {
+			t.Errorf("retryAfter(%q) = %v, want %v", header, got, want)
+		}
+	}
+}
+
+func TestListStopsOnPaginationLoop(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		// Always points back to the same cursor, which would loop forever
+		// under --limit all without cycle detection.
+		fmt.Fprint(w, `{"data": [{"id": 1}], "links": {"next": "/things?cursor=stuck"}}`)
+	}))
+	defer srv.Close()
+
+	_, err := New(srv.URL, "t", false).List(context.Background(), "/things", nil, 0)
+	if err == nil || !strings.Contains(err.Error(), "pagination loop") {
+		t.Fatalf("want pagination loop error, got %v", err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 requests before detecting loop, got %d", hits.Load())
 	}
 }

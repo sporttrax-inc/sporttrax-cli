@@ -68,6 +68,7 @@ func envTokenAllowed(host string) (bool, error) {
 
 // Token returns the token for host and where it came from.
 func Token(host string) (string, Source, error) {
+	host = strings.ToLower(host)
 	envToken := os.Getenv(EnvToken)
 	if envToken != "" {
 		allowed, err := envTokenAllowed(host)
@@ -108,8 +109,12 @@ func storedToken(host string) (string, Source, bool) {
 // config file always records the host (with an empty token when the real
 // one is in the keychain) so StoredHosts can enumerate environments.
 func Save(host, token string) (Source, error) {
+	host = strings.ToLower(host)
 	if err := keyring.Set(keyringService, host, token); err == nil {
 		if err := saveFileToken(host, ""); err != nil {
+			// Roll back the keychain write so Save never leaves a
+			// half-committed credential behind on error.
+			_ = keyring.Delete(keyringService, host)
 			return SourceNone, err
 		}
 		return SourceKeychain, nil
@@ -136,6 +141,7 @@ func StoredHosts() []string {
 // Delete removes the stored token for host from the keychain and config
 // file. It returns the sources a token was actually removed from.
 func Delete(host string) ([]Source, error) {
+	host = strings.ToLower(host)
 	var removed []Source
 	if err := keyring.Delete(keyringService, host); err == nil {
 		removed = append(removed, SourceKeychain)
@@ -193,8 +199,12 @@ func readHosts() (map[string]hostEntry, string, error) {
 		return nil, path, err
 	}
 	restrict(path)
-	if err := json.Unmarshal(data, &hosts); err != nil {
+	raw := map[string]hostEntry{}
+	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, path, fmt.Errorf("parsing %s: %w", path, err)
+	}
+	for k, v := range raw {
+		hosts[strings.ToLower(k)] = v
 	}
 	return hosts, path, nil
 }
@@ -207,21 +217,40 @@ func writeHosts(path string, hosts map[string]hostEntry) error {
 		}
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(hosts, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	// Write via a 0600 temp file in the same directory and rename into
+	// place so updates are atomic and never expose a plaintext token
+	// through an existing hosts.json that had looser permissions.
+	tmp, err := os.CreateTemp(dir, ".hosts-*.json.tmp")
+	if err != nil {
 		return err
 	}
-	// WriteFile's mode applies only when it creates the file, so a
-	// hosts.json that already existed with looser permissions (restored
-	// from a backup, copied between machines, written under a permissive
-	// umask) would keep them and take a plaintext token anyway.
-	restrict(path)
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	restrict(tmpPath)
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
 	return nil
 }
 

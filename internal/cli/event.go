@@ -80,11 +80,17 @@ func runEventList(cmd *cobra.Command, args []string) error {
 		"base-event":  "filter[base_event_id]",
 		"multi-event": "filter[multi_event_id]",
 	} {
-		if v, _ := cmd.Flags().GetInt64(flag); v > 0 {
-			query.Set(param, strconv.FormatInt(v, 10))
+		if !cmd.Flags().Changed(flag) {
+			continue
 		}
+		v, _ := cmd.Flags().GetInt64(flag)
+		if v < 1 {
+			return fmt.Errorf("invalid --%s %d: must be a positive number", flag, v)
+		}
+		query.Set(param, strconv.FormatInt(v, 10))
 	}
 
+	warnLimitAll(cmd, limit)
 	res, err := newClient(cmd, env, token).List(cmd.Context(), "/events", query, limit)
 	if err != nil {
 		return err
@@ -124,9 +130,9 @@ func runEventList(cmd *cobra.Command, args []string) error {
 }
 
 func runEventView(cmd *cobra.Command, args []string) error {
-	id, err := strconv.ParseInt(args[0], 10, 64)
+	id, err := parseID("event", args[0])
 	if err != nil {
-		return fmt.Errorf("invalid event id %q: must be a number", args[0])
+		return err
 	}
 	env, err := environment(cmd)
 	if err != nil {

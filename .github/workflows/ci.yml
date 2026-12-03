@@ -38,7 +38,7 @@ jobs:
           version: v2.12.2
 
       - name: Test
-        run: go test ./...
+        run: go test -race ./...
 
       - name: Tidy
         run: go mod tidy -diff

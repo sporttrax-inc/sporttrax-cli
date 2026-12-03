@@ -115,14 +115,16 @@ func TestCSVKeepsHeadersAndQuotesSeparators(t *testing.T) {
 // values carry user-submitted names.
 func TestCSVNeutralizesFormulaInjection(t *testing.T) {
 	dangerous := map[string]string{
-		`=HYPERLINK("http://evil","click")`: `'=HYPERLINK("http://evil","click")`,
-		`+1+1`:                              `'+1+1`,
-		`@SUM(A1:A9)`:                       `'@SUM(A1:A9)`,
-		`-cmd|' /c calc'!A0`:                `'-cmd|' /c calc'!A0`,
+		`=HYPERLINK("http://evil","click")`:  `'=HYPERLINK("http://evil","click")`,
+		`+1+1`:                               `'+1+1`,
+		`@SUM(A1:A9)`:                        `'@SUM(A1:A9)`,
+		`-cmd|' /c calc'!A0`:                 `'-cmd|' /c calc'!A0`,
+		` =HYPERLINK("http://evil","click")`: `' =HYPERLINK("http://evil","click")`,
+		`  +1+1`:                             `'  +1+1`,
 	}
 	// Negative numbers are data here (wind, points), not formulas —
 	// quoting them as text would break every spreadsheet that reads them.
-	safe := []string{"-1.2", "-0.5", "-3", "1.2", "State Championship", ""}
+	safe := []string{"-1.2", " -1.2", "-0.5", "-3", "1.2", "State Championship", "", "   "}
 
 	for in, want := range dangerous {
 		if got := csvSafe(in); got != want {
@@ -133,6 +135,17 @@ func TestCSVNeutralizesFormulaInjection(t *testing.T) {
 		if got := csvSafe(in); got != in {
 			t.Errorf("csvSafe(%q) = %q, want it unchanged", in, got)
 		}
+	}
+
+	// Sanitize turns leading tabs into spaces; RenderCSV must still neutralize
+	// a formula hidden behind a leading tab.
+	var buf bytes.Buffer
+	tbl := Table{Headers: []string{"NAME"}, Rows: [][]string{{"\t=1+1"}}}
+	if err := tbl.RenderCSV(&buf); err != nil {
+		t.Fatalf("RenderCSV: %v", err)
+	}
+	if buf.String() != "NAME\n' =1+1\n" {
+		t.Fatalf("RenderCSV did not neutralize tab-prefixed formula: %q", buf.String())
 	}
 }
 

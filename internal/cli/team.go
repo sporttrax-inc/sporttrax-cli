@@ -36,9 +36,9 @@ func init() {
 }
 
 func runTeamView(cmd *cobra.Command, args []string) error {
-	id, err := strconv.ParseInt(args[0], 10, 64)
+	id, err := parseID("team", args[0])
 	if err != nil {
-		return fmt.Errorf("invalid team id %q: must be a number", args[0])
+		return err
 	}
 	env, err := environment(cmd)
 	if err != nil {

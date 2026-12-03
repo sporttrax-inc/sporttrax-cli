@@ -199,6 +199,7 @@ func (c *Client) List(ctx context.Context, path string, query url.Values, limit 
 	}
 
 	res := ListResult{Items: []json.RawMessage{}}
+	seenCursors := map[string]bool{}
 	for {
 		perPage := maxPerPage
 		if limit > 0 {
@@ -230,6 +231,10 @@ func (c *Client) List(ctx context.Context, path string, query url.Values, limit 
 		if cursor == "" {
 			return res, nil
 		}
+		if seenCursors[cursor] {
+			return ListResult{}, fmt.Errorf("pagination loop detected: cursor %q repeated", cursor)
+		}
+		seenCursors[cursor] = true
 		q.Set("cursor", cursor)
 	}
 }

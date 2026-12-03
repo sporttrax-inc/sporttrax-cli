@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -84,6 +85,8 @@ type listMeetsArgs struct {
 	Limit int    `json:"limit,omitempty" jsonschema:"maximum meets to return; default 25, max 100 — keep small"`
 }
 
+const datePattern = `^\d{4}-\d{2}-\d{2}$`
+
 // listMeetsSchema is the inferred schema tightened with value constraints
 // so AI callers can't send invalid filter values.
 func listMeetsSchema() (*jsonschema.Schema, error) {
@@ -93,7 +96,26 @@ func listMeetsSchema() (*jsonschema.Schema, error) {
 	}
 	schema.Properties["sport"].Enum = enumOf(api.Sports...)
 	schema.Properties["state"].Pattern = "^[A-Za-z]{2}$"
+	schema.Properties["from"].Pattern = datePattern
+	schema.Properties["to"].Pattern = datePattern
 	return schema, nil
+}
+
+// validateDate rejects date filters that are not real YYYY-MM-DD calendar
+// dates before any API request is made (parity with CLI --from/--to).
+func validateDate(field, value string) error {
+	if _, err := time.Parse("2006-01-02", value); err != nil {
+		return fmt.Errorf("invalid %s %q: must be YYYY-MM-DD", field, value)
+	}
+	return nil
+}
+
+// validateID rejects non-positive resource IDs before any API request is made.
+func validateID(field string, id int64) error {
+	if id < 1 {
+		return fmt.Errorf("invalid %s %d: must be a positive number", field, id)
+	}
+	return nil
 }
 
 type getMeetArgs struct {
@@ -116,6 +138,13 @@ func registerMeetTools(s *sdk.Server, client *api.Client) {
 	}, func(ctx context.Context, req *sdk.CallToolRequest, args listMeetsArgs) (*sdk.CallToolResult, any, error) {
 		if args.City != "" && args.State == "" {
 			return nil, nil, fmt.Errorf("state is required when city is set (city names collide across states)")
+		}
+		for field, v := range map[string]string{"from": args.From, "to": args.To} {
+			if v != "" {
+				if err := validateDate(field, v); err != nil {
+					return nil, nil, err
+				}
+			}
 		}
 		query := url.Values{}
 		for param, v := range map[string]string{
@@ -142,6 +171,9 @@ func registerMeetTools(s *sdk.Server, client *api.Client) {
 		Description: "Fetch one SportTrax meet by its numeric ID. Returns the full meet " +
 			"record as JSON, including venue and session times.",
 	}, func(ctx context.Context, req *sdk.CallToolRequest, args getMeetArgs) (*sdk.CallToolResult, any, error) {
+		if err := validateID("id", args.ID); err != nil {
+			return nil, nil, err
+		}
 		raw, err := client.GetRaw(ctx, "/meets/"+strconv.FormatInt(args.ID, 10))
 		if err != nil {
 			return nil, nil, err

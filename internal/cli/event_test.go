@@ -266,3 +266,21 @@ func TestEventAndBaseEventRejectNonNumericIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestEventListRejectsNonPositiveIDsBeforeRequest(t *testing.T) {
+	setupCLITest(t)
+	srv, requests, _ := stubCatalogAPI(t)
+
+	for _, args := range [][]string{
+		{"event", "list", "--base-event", "0"},
+		{"event", "list", "--multi-event", "-1"},
+	} {
+		_, _, err := runCommand(t, append([]string{"--api-url", srv.URL}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "positive number") {
+			t.Errorf("%v should reject non-positive id, got %v", args, err)
+		}
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("validation must precede any request, got %d", requests.Load())
+	}
+}

@@ -317,3 +317,59 @@ func TestResultListMarkUnits(t *testing.T) {
 		t.Fatalf("config units not applied: %q", lines[0])
 	}
 }
+
+func TestResultListValidatesUnitsBeforeRequest(t *testing.T) {
+	setupCLITest(t)
+	srv, requests, _ := stubResultsAPI(t)
+
+	for _, args := range [][]string{
+		{"result", "list", "--meet", "4821", "--units", "imperial"},
+		{"result", "list", "--meet", "4821", "--units", "imperial", "--json"},
+	} {
+		_, _, err := runCommand(t, append([]string{"--api-url", srv.URL}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "english or metric") {
+			t.Errorf("%v must reject invalid units, got %v", args, err)
+		}
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("units validation must precede any request, got %d", requests.Load())
+	}
+}
+
+func TestResultListRejectsNonPositiveIDsAndInvalidDatesBeforeRequest(t *testing.T) {
+	setupCLITest(t)
+	srv, requests, _ := stubResultsAPI(t)
+
+	for _, args := range [][]string{
+		{"result", "list", "--meet", "0"},
+		{"result", "list", "--meet", "-1"},
+		{"result", "list", "--meet", "4821", "--event", "0"},
+		{"result", "list", "--meet", "4821", "--base-event", "-2"},
+		{"result", "list", "--meet", "4821", "--from", "2026-99-99"},
+		{"result", "list", "--meet", "4821", "--to", "bad"},
+	} {
+		_, _, err := runCommand(t, append([]string{"--api-url", srv.URL}, args...)...)
+		if err == nil {
+			t.Errorf("%v must be rejected", args)
+		}
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("validation must precede any request, got %d", requests.Load())
+	}
+}
+
+func TestLimitAllDoesNotWarnOnValidationFailure(t *testing.T) {
+	setupCLITest(t)
+	srv, requests, _ := stubResultsAPI(t)
+
+	_, stderr, err := runCommand(t, "--api-url", srv.URL, "result", "list", "--limit", "all")
+	if err == nil {
+		t.Fatal("missing anchor must fail")
+	}
+	if strings.Contains(stderr, "fetching all pages") {
+		t.Fatalf("validation failure must not emit fetching-all-pages warning: %q", stderr)
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("expected 0 requests, got %d", requests.Load())
+	}
+}

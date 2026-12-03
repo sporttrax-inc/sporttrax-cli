@@ -28,6 +28,9 @@ func registerAthleteTools(s *sdk.Server, client *api.Client) {
 			"hs_graduation_year). There is no athlete search — get IDs from the athlete_id on " +
 			"result records returned by list_results.",
 	}, func(ctx context.Context, req *sdk.CallToolRequest, args getAthleteArgs) (*sdk.CallToolResult, any, error) {
+		if err := validateID("id", args.ID); err != nil {
+			return nil, nil, err
+		}
 		raw, err := client.GetRaw(ctx, "/athletes/"+strconv.FormatInt(args.ID, 10))
 		if err != nil {
 			return nil, nil, err
@@ -43,6 +46,9 @@ func registerTeamTools(s *sdk.Server, client *api.Client) {
 			"sport, team_type, city, state_code). There is no team search — get IDs from the " +
 			"team_id on result records returned by list_results.",
 	}, func(ctx context.Context, req *sdk.CallToolRequest, args getTeamArgs) (*sdk.CallToolResult, any, error) {
+		if err := validateID("id", args.ID); err != nil {
+			return nil, nil, err
+		}
 		raw, err := client.GetRaw(ctx, "/teams/"+strconv.FormatInt(args.ID, 10))
 		if err != nil {
 			return nil, nil, err

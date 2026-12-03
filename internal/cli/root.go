@@ -46,16 +46,19 @@ func Root() *cobra.Command {
 }
 
 func init() {
-	rootCmd.PersistentFlags().String("env", envOr(EnvEnvironment, defaultEnvironment),
+	// Keep flag defaults static so generated docs (`make docs`) never bake
+	// in a developer's shell environment and tests can override env vars
+	// with t.Setenv. Env fallbacks are read at runtime when a flag is unset.
+	rootCmd.PersistentFlags().String("env", defaultEnvironment,
 		"named environment: production, staging, testing, or one from config.yaml (env: "+EnvEnvironment+")")
-	rootCmd.PersistentFlags().String("api-url", os.Getenv(EnvAPIURL),
+	rootCmd.PersistentFlags().String("api-url", "",
 		"base URL override for the SportTrax API, https only (http is allowed for localhost); takes precedence over --env (env: "+EnvAPIURL+")")
 	rootCmd.PersistentFlags().Bool("json", false, "output as JSON instead of formatted text")
 	rootCmd.PersistentFlags().Bool("csv", false, "output as CSV with a header row (for spreadsheets)")
 	rootCmd.MarkFlagsMutuallyExclusive("json", "csv")
 	rootCmd.PersistentFlags().Bool("insecure", false,
 		"skip TLS certificate verification (self-signed dev instances only; refused for the stock environments)")
-	rootCmd.PersistentFlags().Bool("verbose", os.Getenv("SPORTTRAX_DEBUG") != "",
+	rootCmd.PersistentFlags().Bool("verbose", false,
 		"log API requests to stderr (env: SPORTTRAX_DEBUG)")
 	rootCmd.PersistentFlags().Bool("no-color", false,
 		"disable color and styling (NO_COLOR is also honored)")
@@ -93,7 +96,11 @@ func requireToken(env config.Environment) (string, error) {
 func newClient(cmd *cobra.Command, env config.Environment, token string) *api.Client {
 	c := api.New(env.APIURL, token, env.Insecure)
 	c.Warn = cmd.ErrOrStderr()
-	if verbose, _ := cmd.Flags().GetBool("verbose"); verbose {
+	verbose := os.Getenv("SPORTTRAX_DEBUG") != ""
+	if cmd.Flags().Changed("verbose") {
+		verbose, _ = cmd.Flags().GetBool("verbose")
+	}
+	if verbose {
 		c.Verbose = cmd.ErrOrStderr()
 	}
 	return c
@@ -112,22 +119,42 @@ func csvOutput(cmd *cobra.Command) bool {
 	return c
 }
 
+// rejectStructuredFlags refuses --json and --csv on commands that do not
+// produce structured data output (no silent no-ops).
+func rejectStructuredFlags(cmd *cobra.Command) error {
+	if jsonOutput(cmd) {
+		return fmt.Errorf("--json is not supported by %s", cmd.CommandPath())
+	}
+	if csvOutput(cmd) {
+		return fmt.Errorf("--csv is not supported by %s", cmd.CommandPath())
+	}
+	return nil
+}
+
 // environment resolves the target environment for cmd. Precedence:
 // --api-url flag / SPORTTRAX_API_URL (URL override wins), then --env flag /
 // SPORTTRAX_ENV, then production.
 func environment(cmd *cobra.Command) (config.Environment, error) {
-	name, _ := cmd.Flags().GetString("env")
-	env, err := config.Resolve(name)
-	if err != nil {
-		if url, _ := cmd.Flags().GetString("api-url"); url != "" {
-			// A URL override doesn't need a valid named environment.
-			env = config.Environment{APIURL: url}
-		} else {
+	apiURL := os.Getenv(EnvAPIURL)
+	if cmd.Flags().Changed("api-url") {
+		apiURL, _ = cmd.Flags().GetString("api-url")
+	}
+
+	var env config.Environment
+	if apiURL != "" {
+		// A raw URL override starts fresh so settings like insecure: true
+		// or pusher config never leak in from --env / SPORTTRAX_ENV.
+		env = config.Environment{APIURL: apiURL}
+	} else {
+		name := envOr(EnvEnvironment, defaultEnvironment)
+		if cmd.Flags().Changed("env") {
+			name, _ = cmd.Flags().GetString("env")
+		}
+		resolved, err := config.Resolve(name)
+		if err != nil {
 			return config.Environment{}, err
 		}
-	}
-	if url, _ := cmd.Flags().GetString("api-url"); url != "" {
-		env.APIURL = url
+		env = resolved
 	}
 	// Every request carries the user's token, so the transport is checked
 	// before any client is built: no plaintext HTTP off-machine.

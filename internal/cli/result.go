@@ -93,6 +93,10 @@ func runResultList(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	units, err := displayUnits(cmd)
+	if err != nil {
+		return err
+	}
 
 	query := url.Values{}
 
@@ -104,11 +108,16 @@ func runResultList(cmd *cobra.Command, args []string) error {
 		"event":      "filter[event_id]",
 		"base-event": "filter[base_event_id]",
 	} {
-		if v, _ := cmd.Flags().GetInt64(flag); v > 0 {
-			query.Set(param, strconv.FormatInt(v, 10))
-			if flag == "meet" || flag == "athlete" || flag == "team" {
-				anchors++
-			}
+		if !cmd.Flags().Changed(flag) {
+			continue
+		}
+		v, _ := cmd.Flags().GetInt64(flag)
+		if v < 1 {
+			return fmt.Errorf("invalid --%s %d: must be a positive number", flag, v)
+		}
+		query.Set(param, strconv.FormatInt(v, 10))
+		if flag == "meet" || flag == "athlete" || flag == "team" {
+			anchors++
 		}
 	}
 	if anchors == 0 {
@@ -147,6 +156,9 @@ func runResultList(cmd *cobra.Command, args []string) error {
 
 	for flag, param := range map[string]string{"from": "filter[from]", "to": "filter[to]"} {
 		if v, _ := cmd.Flags().GetString(flag); v != "" {
+			if err := validateDate(flag, v); err != nil {
+				return err
+			}
 			query.Set(param, v)
 		}
 	}
@@ -158,6 +170,7 @@ func runResultList(cmd *cobra.Command, args []string) error {
 		query.Set("sort", v)
 	}
 
+	warnLimitAll(cmd, limit)
 	res, err := newClient(cmd, env, token).List(cmd.Context(), "/results", query, limit)
 	if err != nil {
 		return err
@@ -169,10 +182,6 @@ func runResultList(cmd *cobra.Command, args []string) error {
 		return ui.JSON(out, items)
 	}
 
-	units, err := displayUnits(cmd)
-	if err != nil {
-		return err
-	}
 	tbl := ui.Table{Headers: []string{"ID", "AT", "MEET", "EVENT", "ATHLETE", "TEAM", "DIVISION", "ROUND", "MARK", "PLACE"}}
 	for _, raw := range items {
 		var r api.Result
@@ -205,9 +214,9 @@ func runResultList(cmd *cobra.Command, args []string) error {
 }
 
 func runResultView(cmd *cobra.Command, args []string) error {
-	id, err := strconv.ParseInt(args[0], 10, 64)
+	id, err := parseID("result", args[0])
 	if err != nil {
-		return fmt.Errorf("invalid result id %q: must be a number", args[0])
+		return err
 	}
 	env, err := environment(cmd)
 	if err != nil {

@@ -91,6 +91,7 @@ func runBaseEventList(cmd *cobra.Command, args []string) error {
 		query.Set(spec.param, v)
 	}
 
+	warnLimitAll(cmd, limit)
 	res, err := newClient(cmd, env, token).List(cmd.Context(), "/base-events", query, limit)
 	if err != nil {
 		return err
@@ -130,9 +131,9 @@ func runBaseEventList(cmd *cobra.Command, args []string) error {
 }
 
 func runBaseEventView(cmd *cobra.Command, args []string) error {
-	id, err := strconv.ParseInt(args[0], 10, 64)
+	id, err := parseID("base event", args[0])
 	if err != nil {
-		return fmt.Errorf("invalid base event id %q: must be a number", args[0])
+		return err
 	}
 	env, err := environment(cmd)
 	if err != nil {

@@ -66,7 +66,8 @@ if [ -z "$version" ]; then
 fi
 version=${version#v} # tags are vX.Y.Z; artifacts are X.Y.Z
 
-[ -n "$version" ] || die "could not determine a version to install"
+[ -n "$version" ] && [ "$version" != "releases" ] ||
+	die "could not determine a version to install"
 
 # --- install location -----------------------------------------------------
 
@@ -104,7 +105,7 @@ else
 fi
 
 echo "Verifying checksum..."
-expected=$(grep " $archive\$" "$tmp/checksums.txt" | cut -d' ' -f1)
+expected=$(awk -v f="$archive" '$2 == f { print $1; exit }' "$tmp/checksums.txt")
 [ -n "$expected" ] || die "$archive is not listed in checksums.txt"
 actual=$(cd "$tmp" && $sha_cmd "$archive" | cut -d' ' -f1)
 [ "$expected" = "$actual" ] || die "checksum mismatch for $archive
@@ -118,7 +119,12 @@ tar -xzf "$tmp/$archive" -C "$tmp" "$BINARY" || die "could not extract $BINARY"
 chmod +x "$tmp/$BINARY"
 
 mkdir -p "$install_dir" || die "could not create $install_dir"
-mv "$tmp/$BINARY" "$install_dir/$BINARY" ||
+# Stage on the target filesystem before renaming so upgrades are atomic and
+# do not fail with ETXTBSY on Linux when the binary (e.g. `sporttrax mcp`)
+# is currently running.
+staged="$install_dir/.${BINARY}.tmp.$$"
+trap 'rm -rf "$tmp" "$staged"' EXIT INT TERM
+cp "$tmp/$BINARY" "$staged" && chmod +x "$staged" && mv -f "$staged" "$install_dir/$BINARY" ||
 	die "could not write to $install_dir
 Set SPORTTRAX_INSTALL_DIR to somewhere you can write, or re-run with sudo."
 

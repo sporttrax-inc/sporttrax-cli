@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -45,18 +46,21 @@ Create a token in the web UI under API Tokens, making sure the "public-api"
 permission is checked, then paste it at the prompt. The token is validated
 against the API and stored in the OS keychain (or a config file if no
 keychain is available).`,
+	Args: cobra.NoArgs,
 	RunE: runAuthLogin,
 }
 
 var authStatusCmd = &cobra.Command{
 	Use:   "status",
 	Short: "Show authentication status for the selected environment",
+	Args:  cobra.NoArgs,
 	RunE:  runAuthStatus,
 }
 
 var authLogoutCmd = &cobra.Command{
 	Use:   "logout",
 	Short: "Remove the stored token for the selected environment",
+	Args:  cobra.NoArgs,
 	RunE:  runAuthLogout,
 }
 
@@ -68,6 +72,9 @@ func init() {
 }
 
 func runAuthLogin(cmd *cobra.Command, args []string) error {
+	if err := rejectStructuredFlags(cmd); err != nil {
+		return err
+	}
 	env, err := environment(cmd)
 	if err != nil {
 		return err
@@ -89,11 +96,18 @@ func runAuthLogin(cmd *cobra.Command, args []string) error {
 	client := newClient(cmd, env, token)
 	var me api.Me
 	var validateErr error
-	if ui.IsTTY(os.Stdout) {
-		_ = spinner.New().
+	if ui.IsTTY(cmd.OutOrStdout()) {
+		spinErr := spinner.New().
 			Title("Validating token against " + baseURL + "...").
+			Context(cmd.Context()).
 			Action(func() { me, _, validateErr = client.MeInfo(cmd.Context()) }).
 			Run()
+		if spinErr != nil && validateErr == nil {
+			if errors.Is(spinErr, huh.ErrUserAborted) {
+				return context.Canceled
+			}
+			return spinErr
+		}
 	} else {
 		fmt.Fprintf(cmd.OutOrStdout(), "Validating token against %s...\n", baseURL)
 		me, _, validateErr = client.MeInfo(cmd.Context())
@@ -107,7 +121,7 @@ func runAuthLogin(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("storing token: %w", err)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "✓ Logged in to %s as %s (token stored in %s)\n",
-		host, identity(me), source)
+		ui.Sanitize(host), ui.Sanitize(identity(me)), source)
 	if os.Getenv(auth.EnvToken) != "" {
 		fmt.Fprintf(cmd.OutOrStdout(), "note: %s is set and takes precedence over the stored token\n", auth.EnvToken)
 	}
@@ -116,10 +130,12 @@ func runAuthLogin(cmd *cobra.Command, args []string) error {
 
 func readLoginToken(cmd *cobra.Command, baseURL string) (string, error) {
 	withToken, _ := cmd.Flags().GetBool("with-token")
-	stdinIsTTY := term.IsTerminal(int(os.Stdin.Fd()))
+	in := cmd.InOrStdin()
+	stdinFile, isFile := in.(*os.File)
+	stdinIsTTY := isFile && term.IsTerminal(int(stdinFile.Fd()))
 
 	if withToken || !stdinIsTTY {
-		data, err := io.ReadAll(cmd.InOrStdin())
+		data, err := io.ReadAll(in)
 		if err != nil {
 			return "", err
 		}
@@ -141,6 +157,9 @@ func readLoginToken(cmd *cobra.Command, baseURL string) (string, error) {
 			Value(&token),
 	)).Run()
 	if err != nil {
+		if errors.Is(err, huh.ErrUserAborted) {
+			return "", context.Canceled
+		}
 		return "", fmt.Errorf("reading token: %w", err)
 	}
 	return strings.TrimSpace(token), nil
@@ -170,6 +189,22 @@ func identity(me api.Me) string {
 	return name
 }
 
+func authStatusCSV(out io.Writer, status authStatus) error {
+	// Token stays masked in CSV, matching --json and plain output: CSV files
+	// are commonly saved to disk or shared in spreadsheets.
+	return ui.KeyValuesCSV(out, [][2]string{
+		{"Host", status.Host},
+		{"API URL", status.APIURL},
+		{"Logged in", strconv.FormatBool(status.LoggedIn)},
+		{"Token", status.Token},
+		{"Token source", status.TokenSource},
+		{"Valid", strconv.FormatBool(status.Valid)},
+		{"User", status.User},
+		{"Role", status.Role},
+		{"Error", status.Error},
+	})
+}
+
 func runAuthStatus(cmd *cobra.Command, args []string) error {
 	env, err := environment(cmd)
 	if err != nil {
@@ -189,7 +224,11 @@ func runAuthStatus(cmd *cobra.Command, args []string) error {
 			_ = ui.JSON(out, status)
 			return fmt.Errorf("not logged in to %s: %w", host, auth.ErrNotFound)
 		}
-		fmt.Fprintf(out, "✗ Not logged in to %s\n", host)
+		if csvOutput(cmd) {
+			_ = authStatusCSV(out, status)
+			return fmt.Errorf("not logged in to %s: %w", host, auth.ErrNotFound)
+		}
+		fmt.Fprintf(out, "✗ Not logged in to %s\n", ui.Sanitize(host))
 		printOtherHosts(out, host)
 		return fmt.Errorf("run `sporttrax auth login` to authenticate: %w", auth.ErrNotFound)
 	}
@@ -216,31 +255,19 @@ func runAuthStatus(cmd *cobra.Command, args []string) error {
 		return validateErr
 	}
 	if csvOutput(cmd) {
-		// Machine-readable forms carry the unmasked token, as piped
-		// output already does — masking is a TTY affordance.
-		if err := ui.KeyValuesCSV(out, [][2]string{
-			{"Host", status.Host},
-			{"API URL", status.APIURL},
-			{"Logged in", strconv.FormatBool(status.LoggedIn)},
-			{"Token", token},
-			{"Token source", status.TokenSource},
-			{"Valid", strconv.FormatBool(status.Valid)},
-			{"User", status.User},
-			{"Role", status.Role},
-			{"Error", status.Error},
-		}); err != nil {
+		if err := authStatusCSV(out, status); err != nil {
 			return err
 		}
 		return validateErr
 	}
 
-	fmt.Fprintf(out, "Host:   %s\n", host)
+	fmt.Fprintf(out, "Host:   %s\n", ui.Sanitize(host))
 	fmt.Fprintf(out, "Token:  %s (from %s)\n", status.Token, status.TokenSource)
 	if validateErr != nil {
 		fmt.Fprintln(out, "Status: ✗ invalid")
 		return validateErr
 	}
-	fmt.Fprintf(out, "User:   %s\n", identity(me))
+	fmt.Fprintf(out, "User:   %s\n", ui.Sanitize(identity(me)))
 	fmt.Fprintln(out, "Status: ✓ valid")
 	printOtherHosts(out, host)
 	return nil
@@ -264,6 +291,9 @@ func printOtherHosts(out io.Writer, current string) {
 }
 
 func runAuthLogout(cmd *cobra.Command, args []string) error {
+	if err := rejectStructuredFlags(cmd); err != nil {
+		return err
+	}
 	env, err := environment(cmd)
 	if err != nil {
 		return err

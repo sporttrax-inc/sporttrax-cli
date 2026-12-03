@@ -32,6 +32,7 @@ Point it at another environment with --env, e.g.:
 Tools: whoami, list_meets, get_meet, list_results, get_result,
 list_events, get_event, list_base_events, get_base_event, get_athlete,
 get_team`,
+	Args: cobra.NoArgs,
 	RunE: runMCP,
 }
 
@@ -40,6 +41,9 @@ func init() {
 }
 
 func runMCP(cmd *cobra.Command, args []string) error {
+	if err := rejectStructuredFlags(cmd); err != nil {
+		return err
+	}
 	env, err := environment(cmd)
 	if err != nil {
 		return err

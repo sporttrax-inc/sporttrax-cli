@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sporttrax-inc/sporttrax-cli/internal/api"
 	"github.com/sporttrax-inc/sporttrax-cli/internal/auth"
 )
 
@@ -373,5 +374,66 @@ func TestMeetListRequiresLogin(t *testing.T) {
 	_, _, err := runCommand(t, "--api-url", srv.URL, "meet", "list")
 	if !errors.Is(err, auth.ErrNotFound) {
 		t.Fatalf("want auth.ErrNotFound (exit code 4 path), got %v", err)
+	}
+}
+
+func TestMeetListRejectsInvalidDatesBeforeRequest(t *testing.T) {
+	setupCLITest(t)
+	srv, requests, _ := stubAPI(t)
+
+	for _, args := range [][]string{
+		{"meet", "list", "--from", "not-a-date"},
+		{"meet", "list", "--from", "2026-13-01"},
+		{"meet", "list", "--to", "2026-02-31"},
+	} {
+		_, _, err := runCommand(t, append([]string{"--api-url", srv.URL}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "YYYY-MM-DD") {
+			t.Errorf("%v should reject invalid date, got %v", args, err)
+		}
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("date validation must precede any request, got %d", requests.Load())
+	}
+}
+
+func TestViewCommandsRejectNonPositiveIDsBeforeRequest(t *testing.T) {
+	setupCLITest(t)
+	srv, requests, _ := stubAPI(t)
+
+	for _, args := range [][]string{
+		{"meet", "view", "0"},
+		{"meet", "view", "--", "-5"},
+		{"result", "view", "0"},
+		{"event", "view", "0"},
+		{"base-event", "view", "0"},
+		{"athlete", "view", "0"},
+		{"team", "view", "0"},
+	} {
+		_, _, err := runCommand(t, append([]string{"--api-url", srv.URL}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "positive number") {
+			t.Errorf("%v should reject non-positive id, got %v", args, err)
+		}
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("ID validation must precede any request, got %d", requests.Load())
+	}
+}
+
+func TestVenueOfHandlesMissingCity(t *testing.T) {
+	cases := []struct {
+		venue *api.Venue
+		want  string
+	}{
+		{nil, ""},
+		{&api.Venue{Name: "Memorial Stadium", City: "Boise", StateCode: "ID"}, "Memorial Stadium — Boise, ID"},
+		{&api.Venue{Name: "Memorial Stadium", StateCode: "ID"}, "Memorial Stadium — ID"},
+		{&api.Venue{StateCode: "ID"}, "ID"},
+		{&api.Venue{City: "Boise", StateCode: "ID"}, "Boise, ID"},
+		{&api.Venue{Name: "Memorial Stadium"}, "Memorial Stadium"},
+	}
+	for _, tc := range cases {
+		if got := venueOf(tc.venue); got != tc.want {
+			t.Errorf("venueOf(%+v) = %q, want %q", tc.venue, got, tc.want)
+		}
 	}
 }

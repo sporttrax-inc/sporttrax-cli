@@ -201,3 +201,111 @@ func TestMask(t *testing.T) {
 		t.Fatalf("Mask short = %q, must not leak", got)
 	}
 }
+
+func TestHostNormalizationIsCaseInsensitive(t *testing.T) {
+	setupIsolated(t)
+
+	if _, err := Save("Testing.SportTrax.COM", "1|secret"); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	tok, src, err := Token("testing.sporttrax.com")
+	if err != nil || tok != "1|secret" || src != SourceKeychain {
+		t.Fatalf("Token(lowercase) = %q/%q err=%v, want 1|secret", tok, src, err)
+	}
+	removed, err := Delete("TESTING.SPORTTRAX.COM")
+	if err != nil || len(removed) == 0 {
+		t.Fatalf("Delete(uppercase) = %v err=%v", removed, err)
+	}
+	if _, _, err := Token("testing.sporttrax.com"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("token should be gone after case-insensitive delete, got %v", err)
+	}
+}
+
+func TestWriteHostsReplacesLooselyPermittedFileAtomically(t *testing.T) {
+	if filepath.Separator != '/' {
+		t.Skip("mode bits are not meaningful on Windows")
+	}
+	setupIsolated(t)
+	// Force fallback to hosts.json so a plaintext token is written.
+	keyring.MockInitWithError(errors.New("no keychain"))
+
+	path, err := ConfigFile()
+	if err != nil {
+		t.Fatalf("ConfigFile: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(`{"old.example":{"token":"1|old"}}`), 0o644); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	source, err := Save("sporttrax.com", "1|newsecret")
+	if err != nil || source != SourceFile {
+		t.Fatalf("Save = %q err=%v, want SourceFile", source, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("hosts.json perm = %#o, want 0600", perm)
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	for _, e := range entries {
+		if e.Name() != "hosts.json" {
+			t.Errorf("unexpected leftover temp file in config dir: %s", e.Name())
+		}
+	}
+}
+
+func TestSaveRollsBackKeychainIfHostsFileFails(t *testing.T) {
+	setupIsolated(t)
+
+	path, err := ConfigFile()
+	if err != nil {
+		t.Fatalf("ConfigFile: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	// Corrupt hosts.json forces saveFileToken to fail after keyring.Set.
+	if err := os.WriteFile(path, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatalf("seed corrupt hosts.json: %v", err)
+	}
+
+	if _, err := Save("sporttrax.com", "1|secret"); err == nil {
+		t.Fatal("Save must fail when hosts.json is corrupt")
+	}
+	if _, err := keyring.Get(keyringService, "sporttrax.com"); !errors.Is(err, keyring.ErrNotFound) {
+		t.Fatalf("keychain entry must be rolled back on Save error, got err=%v", err)
+	}
+}
+
+func TestReadHostsNormalizesLegacyMixedCaseKeys(t *testing.T) {
+	setupIsolated(t)
+	keyring.MockInitWithError(errors.New("no keychain"))
+
+	path, err := ConfigFile()
+	if err != nil {
+		t.Fatalf("ConfigFile: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(`{"SportTrax.COM":{"token":"1|legacy"}}`), 0o600); err != nil {
+		t.Fatalf("seed legacy hosts.json: %v", err)
+	}
+
+	tok, src, err := Token("sporttrax.com")
+	if err != nil || tok != "1|legacy" || src != SourceFile {
+		t.Fatalf("Token(lowercase) = %q/%q err=%v, want 1|legacy from file", tok, src, err)
+	}
+	removed, err := Delete("sporttrax.com")
+	if err != nil || len(removed) != 1 || removed[0] != SourceFile {
+		t.Fatalf("Delete(lowercase) = %v err=%v, want [SourceFile]", removed, err)
+	}
+}

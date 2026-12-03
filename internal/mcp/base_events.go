@@ -71,6 +71,9 @@ func registerBaseEventTools(s *sdk.Server, client *api.Client) {
 		Description: "Fetch one base event by its numeric ID. Returns the full catalog record as " +
 			"JSON, including its sport group, mark type, distance, and boolean classification.",
 	}, func(ctx context.Context, req *sdk.CallToolRequest, args getBaseEventArgs) (*sdk.CallToolResult, any, error) {
+		if err := validateID("id", args.ID); err != nil {
+			return nil, nil, err
+		}
 		raw, err := client.GetRaw(ctx, "/base-events/"+strconv.FormatInt(args.ID, 10))
 		if err != nil {
 			return nil, nil, err

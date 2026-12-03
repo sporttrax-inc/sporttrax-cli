@@ -112,16 +112,17 @@ func KeyValues(w io.Writer, pairs [][2]string) error {
 // terminal escapes, for the program that opens the file instead of the
 // terminal that prints it.
 func csvSafe(s string) string {
-	if s == "" {
+	trimmed := strings.TrimLeft(s, " ")
+	if trimmed == "" {
 		return s
 	}
-	switch s[0] {
+	switch trimmed[0] {
 	case '=', '+', '@':
 		return "'" + s
 	case '-':
 		// A leading minus is usually data here — wind, points, a
 		// descending sort value — so only guard what isn't a number.
-		if _, err := strconv.ParseFloat(s, 64); err == nil {
+		if _, err := strconv.ParseFloat(trimmed, 64); err == nil {
 			return s
 		}
 		return "'" + s

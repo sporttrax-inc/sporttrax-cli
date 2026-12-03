@@ -491,3 +491,60 @@ func TestListMeetsToolRejectsInvalidSport(t *testing.T) {
 		t.Fatalf("schema validation must happen before any API request, got %d", len(*queries))
 	}
 }
+
+func TestListToolsRejectInvalidDatesBeforeRequest(t *testing.T) {
+	srv, queries := stubAPI(t)
+	session := connect(t, srv.URL)
+
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"list_meets", map[string]any{"from": "not-a-date"}},
+		{"list_meets", map[string]any{"to": "2026-02-31"}},
+		{"list_results", map[string]any{"meet_id": 4821, "from": "2026-13-01"}},
+		{"list_results", map[string]any{"meet_id": 4821, "to": "bad"}},
+	} {
+		*queries = nil
+		res, err := session.CallTool(context.Background(), &sdk.CallToolParams{Name: tc.tool, Arguments: tc.args})
+		if err == nil && !res.IsError {
+			t.Errorf("%s %v must be rejected before any request", tc.tool, tc.args)
+		}
+		if len(*queries) != 0 {
+			t.Errorf("%s: date validation must precede any request, got %d", tc.tool, len(*queries))
+		}
+	}
+}
+
+func TestToolsRejectNonPositiveIDsBeforeRequest(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	session := connect(t, srv.URL)
+
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"get_meet", map[string]any{"id": 0}},
+		{"get_meet", map[string]any{"id": -1}},
+		{"get_result", map[string]any{"id": 0}},
+		{"get_event", map[string]any{"id": 0}},
+		{"get_base_event", map[string]any{"id": -2}},
+		{"get_athlete", map[string]any{"id": 0}},
+		{"get_team", map[string]any{"id": -3}},
+		{"list_results", map[string]any{"meet_id": 4821, "event_id": -1}},
+		{"list_events", map[string]any{"base_event_id": -1}},
+	} {
+		res, err := session.CallTool(context.Background(), &sdk.CallToolParams{Name: tc.tool, Arguments: tc.args})
+		if err == nil && !res.IsError {
+			t.Errorf("%s %v must reject non-positive ID", tc.tool, tc.args)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("ID validation must precede any API request, got %d requests", hits)
+	}
+}
