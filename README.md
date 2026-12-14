@@ -54,7 +54,7 @@ sudo mv sporttrax /usr/local/bin/
 
 Every release ships a `checksums.txt` if you want to verify the download.
 
-**With Go** (1.26 or newer):
+**With Go** (1.26.12 or newer):
 
 ```sh
 go install github.com/sporttrax-inc/sporttrax-cli/cmd/sporttrax@latest
@@ -81,8 +81,10 @@ it, and then:
   mark yourself: `xattr -d com.apple.quarantine ./sporttrax`
 - **Windows** may show a SmartScreen warning; **More info → Run anyway**.
 
-Every release publishes a `checksums.txt`, so you can confirm you have the
-bytes we built regardless of what your operating system says about them.
+Every release publishes a `checksums.txt` and GitHub build-provenance
+attestations (`gh attestation verify <archive> --repo sporttrax-inc/sporttrax-cli`),
+so you can confirm both the bytes and that they were built by CI from a
+tagged commit regardless of what your operating system says about them.
 
 ## Quickstart
 
@@ -307,7 +309,7 @@ command; never edit `docs/` by hand.
 
 ## Development
 
-Requires [Go](https://go.dev) 1.26+, plus `golangci-lint` and `govulncheck`
+Requires [Go](https://go.dev) 1.26.12+, plus `golangci-lint` and `govulncheck`
 (`brew install golangci-lint govulncheck`).
 
 ```sh
@@ -323,8 +325,9 @@ make cross          # build all six platform binaries into dist/
 ## Releasing
 
 Pushing a `v*` tag runs [.github/workflows/release.yml](.github/workflows/release.yml),
-which tests, scans for vulnerabilities, and publishes the archives with
-[goreleaser](https://goreleaser.com):
+which tests, scans for vulnerabilities, publishes the archives with
+[goreleaser](https://goreleaser.com), and signs SLSA build-provenance
+attestations for each archive and `checksums.txt`:
 
 ```sh
 git tag v0.1.0 && git push origin v0.1.0
@@ -344,8 +347,12 @@ goreleaser release --snapshot --clean
 
 ```
 cmd/sporttrax/      entrypoint
-internal/cli/       cobra command definitions
 internal/api/       SportTrax API client
+internal/auth/      keychain and fallback token storage
+internal/cli/       cobra command definitions
+internal/config/    named environments and config loading
+internal/mcp/       MCP stdio server and tools
+internal/ui/        terminal, TSV, CSV, and JSON rendering + sanitization
 internal/version/   build metadata injected via ldflags
 ```
 

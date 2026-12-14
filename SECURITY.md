@@ -32,18 +32,28 @@ If you are looking for somewhere to start, these are the areas where a bug
 would hurt most:
 
 - **Token handling.** Tokens are stored in the OS keychain, falling back
-  to `hosts.json` (0600) in the config directory. A token must only ever
-  be sent to a host the user vouched for — a stock environment, one
-  declared in `config.yaml`, or localhost — and must never be written to
-  logs, including `--verbose` output.
+  to `hosts.json` (0600, written atomically) in the config directory. A
+  host already using keychain storage is never silently downgraded to
+  plaintext `hosts.json`, and keychain deletion errors on logout fail
+  rather than reporting success. A token must only ever be sent to a host
+  the user vouched for — a stock environment, one declared in
+  `config.yaml`, or localhost — and must never be written to logs,
+  including `--verbose` output. On Unix, world-writable `config.yaml`
+  files are refused and relative `XDG_CONFIG_HOME` paths are ignored.
 - **Transport.** API URLs must be `https`; plain `http` is accepted only
-  for localhost. Disabling certificate verification is refused for the
-  stock environments.
-- **Terminal output.** Server-supplied text (meet, athlete, team, and
-  venue names are user-submitted) is sanitized of escape sequences and
-  control characters before it reaches a terminal. `--json` and the MCP
-  tools are deliberately verbatim, since nothing interprets them as a
-  terminal.
+  for localhost. Cross-host redirects, scheme downgrades, and embedded
+  credentials are refused, and disabling certificate verification is
+  refused for the stock environments (including explicit ports and
+  trailing-dot FQDNs).
+- **Terminal and CSV output.** Server-supplied text (meet, athlete, team,
+  and venue names are user-submitted, as are server error messages and
+  headers) is sanitized of escape sequences, control characters, and
+  Unicode bidirectional overrides before it reaches a terminal or stderr,
+  and CSV formula triggers are neutralized. `--json` and the MCP tools
+  are deliberately verbatim, since nothing interprets them as a terminal.
+- **Release provenance.** Release archives and `checksums.txt` are built
+  in CI with pinned toolchain/action revisions and published with GitHub
+  SLSA build-provenance attestations (`gh attestation verify`).
 
 ## Supported versions
 

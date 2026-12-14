@@ -11,7 +11,7 @@ Security issues do **not** belong in a pull request or a public issue. See
 
 ## Getting set up
 
-Requires [Go](https://go.dev) 1.26 or newer.
+Requires [Go](https://go.dev) 1.26.12 or newer.
 
 ```sh
 make setup    # activates the committed pre-commit hook
@@ -23,11 +23,12 @@ Two tools the checks need:
 
 ```sh
 go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.2
-go install golang.org/x/vuln/cmd/govulncheck@latest
+go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 ```
 
-Pin golangci-lint to the version CI uses (**v2.12.2**). The config declares
-`version: "2"`, and a v1 binary refuses to run against it at all.
+Pin `golangci-lint` (**v2.12.2**) and `govulncheck` (**v1.11.0**) to the
+versions CI uses. The lint config declares `version: "2"`, and a v1 binary
+refuses to run against it at all.
 
 ## The two rules that will fail your PR
 
