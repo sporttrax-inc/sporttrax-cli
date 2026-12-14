@@ -114,7 +114,7 @@ SOFTWARE.
 
 ## github.com/charmbracelet/bubbles
 
-Version: v1.0.0
+Version: v1.0.1
 
 ### LICENSE
 
@@ -146,7 +146,7 @@ SOFTWARE.
 
 ## github.com/charmbracelet/bubbletea
 
-Version: v1.3.10
+Version: v1.3.11
 
 ### LICENSE
 
@@ -210,7 +210,7 @@ SOFTWARE.
 
 ## github.com/charmbracelet/huh
 
-Version: v1.0.0
+Version: v1.0.1
 
 ### LICENSE
 
@@ -274,7 +274,7 @@ SOFTWARE.
 
 ## github.com/charmbracelet/lipgloss
 
-Version: v1.1.0
+Version: v1.1.1
 
 ### LICENSE
 
@@ -306,7 +306,7 @@ SOFTWARE.
 
 ## github.com/charmbracelet/x/ansi
 
-Version: v0.11.7
+Version: v0.12.0
 
 ### LICENSE
 
@@ -530,7 +530,7 @@ SOFTWARE.
 
 ## github.com/dustin/go-humanize
 
-Version: v1.0.1
+Version: v1.1.0
 
 ### LICENSE
 
@@ -594,7 +594,7 @@ SOFTWARE.
 
 ## github.com/godbus/dbus/v5
 
-Version: v5.2.2
+Version: v5.2.4
 
 ### LICENSE
 
@@ -630,7 +630,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## github.com/google/jsonschema-go
 
-Version: v0.4.3
+Version: v0.4.4
 
 ### LICENSE
 
@@ -946,7 +946,7 @@ Yasuhiro Matsumoto (a.k.a. mattn)
 
 ## github.com/mattn/go-runewidth
 
-Version: v0.0.27
+Version: v0.0.33
 
 ### LICENSE
 
@@ -1010,7 +1010,7 @@ THE SOFTWARE.
 
 ## github.com/modelcontextprotocol/go-sdk
 
-Version: v1.7.0
+Version: v1.9.1
 
 ### LICENSE
 
@@ -1609,7 +1609,7 @@ Version: v1.10.2
 
 ## github.com/spf13/pflag
 
-Version: v1.0.10
+Version: v1.1.0
 
 ### LICENSE
 
@@ -1648,7 +1648,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## github.com/xo/terminfo
 
-Version: v0.0.0-20220910002029-abceb7e1c41e
+Version: v1.3.1
 
 ### LICENSE
 
@@ -1748,7 +1748,7 @@ SOFTWARE.
 
 ## golang.org/x/oauth2
 
-Version: v0.36.0
+Version: v0.38.0
 
 ### LICENSE
 
@@ -1786,7 +1786,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## golang.org/x/sync
 
-Version: v0.22.0
+Version: v0.25.0
 
 ### LICENSE
 
@@ -1824,7 +1824,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## golang.org/x/sys
 
-Version: v0.47.0
+Version: v0.51.0
 
 ### LICENSE
 
@@ -1862,7 +1862,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## golang.org/x/term
 
-Version: v0.45.0
+Version: v0.49.0
 
 ### LICENSE
 
@@ -1900,7 +1900,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## golang.org/x/text
 
-Version: v0.40.0
+Version: v0.45.0
 
 ### LICENSE
 
@@ -1938,7 +1938,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## golang.org/x/time
 
-Version: v0.15.0
+Version: v0.16.0
 
 ### LICENSE
 
