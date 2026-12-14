@@ -153,15 +153,31 @@ affect display only.
 
 ## Results
 
-Results require at least one anchor: `--meet`, `--athlete`, or `--team`.
+Results require at least one anchor: `--meet`, `--athlete`, or `--team`
+(ID filters accept comma-separated lists or repeated flags, up to 50 IDs).
 
 ```sh
 sporttrax result list --meet 4821
+sporttrax result list --meet 4821 --bib 314
+sporttrax result list --meet 4821 --base-event 1 --mark-lte 11.00 --sort mark
+sporttrax result list --meet 4821 --achievement personal_record,tied_personal_record
 sporttrax result list --athlete 992 --sport track --round finals
 sporttrax result list --meet 4821 --sport road --gender female
 sporttrax result list --team 55 --from 2026-06-01 --sort -at
 sporttrax result list --meet 4821 --official true --json | jq '.[].mark.display'
 sporttrax result view 120345
+```
+
+## Benchmarks and achievement types
+
+Benchmarks are qualifying standards results can be measured against (referenced
+by `benchmark_id` on `met_qualifying_standard` achievements), and achievement
+types are the catalog of earned badges (`personal_record`, `season_record`, …):
+
+```sh
+sporttrax benchmark list --base-event 1 --team-country-state-code US-UT
+sporttrax benchmark view 42
+sporttrax achievement-type list
 ```
 
 ## Athletes and teams

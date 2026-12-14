@@ -30,7 +30,8 @@ Point it at another environment with --env, e.g.:
   claude mcp add sporttrax-testing -- sporttrax --env testing mcp
 
 Tools: whoami, list_meets, get_meet, list_results, get_result,
-list_events, get_event, list_base_events, get_base_event, get_athlete,
+list_events, get_event, list_base_events, get_base_event,
+list_benchmarks, get_benchmark, list_achievement_types, get_athlete,
 get_team`,
 	Args: cobra.NoArgs,
 	RunE: runMCP,

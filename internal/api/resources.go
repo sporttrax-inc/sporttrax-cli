@@ -136,40 +136,101 @@ type ResultMark struct {
 	Metric  *string `json:"metric"`
 }
 
+// ResultAchievement mirrors the server's ResultAchievementResource.
+type ResultAchievement struct {
+	Type        string `json:"type"`
+	Abbr        string `json:"abbr"`
+	BenchmarkID *int64 `json:"benchmark_id"`
+}
+
+// AchievementType mirrors the server's AchievementTypeResource.
+type AchievementType struct {
+	Type        string `json:"type"`
+	Abbr        string `json:"abbr"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+// BenchmarkSet is the nested set block on a benchmark.
+type BenchmarkSet struct {
+	ID          int64   `json:"id"`
+	Name        string  `json:"name"`
+	Description *string `json:"description"`
+}
+
+// NamedRef is a minimal {id, name} reference on a benchmark (sanctioner,
+// season, competition_year).
+type NamedRef struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// BenchmarkClassification is the nested classification block on a benchmark.
+type BenchmarkClassification struct {
+	ID          int64   `json:"id"`
+	Name        string  `json:"name"`
+	CountryCode *string `json:"country_code"`
+	StateCode   *string `json:"state_code"`
+}
+
+// Benchmark mirrors the server's BenchmarkResource.
+type Benchmark struct {
+	ID                   int64                    `json:"id"`
+	Type                 *string                  `json:"type"`
+	Abbr                 *string                  `json:"abbr"`
+	EventID              int64                    `json:"event_id"`
+	BaseEventID          *int64                   `json:"base_event_id"`
+	Mark                 ResultMark               `json:"mark"`
+	Set                  BenchmarkSet             `json:"set"`
+	Sanctioner           *NamedRef                `json:"sanctioner"`
+	Classification       *BenchmarkClassification `json:"classification"`
+	Season               *NamedRef                `json:"season"`
+	CompetitionYear      *NamedRef                `json:"competition_year"`
+	Level                *string                  `json:"level"`
+	TeamType             *string                  `json:"team_type"`
+	TeamCountryStateCode *string                  `json:"team_country_state_code"`
+	MeetCountryStateCode *string                  `json:"meet_country_state_code"`
+	TimingType           *string                  `json:"timing_type"`
+	IsLegal              *bool                    `json:"is_legal"`
+	IsOfficial           *bool                    `json:"is_official"`
+	IsExhibition         *bool                    `json:"is_exhibition"`
+}
+
 // Result mirrors the server's ResultResource.
 type Result struct {
-	ID               int64          `json:"id"`
-	MeetID           int64          `json:"meet_id"`
-	AthleteID        *int64         `json:"athlete_id"`
-	TeamID           *int64         `json:"team_id"`
-	EventID          int64          `json:"event_id"`
-	BaseEventID      int64          `json:"base_event_id"`
-	RelayTeamID      *int64         `json:"relay_team_id"`
-	IsRelayTeam      bool           `json:"is_relay_team"`
-	Sport            string         `json:"sport"`
-	Gender           string         `json:"gender"`
-	Level            string         `json:"level"`
-	Round            string         `json:"round"`
-	At               string         `json:"at"`
-	IsIndoor         bool           `json:"is_indoor"`
-	TimingType       string         `json:"timing_type"`
-	Athlete          ResultAthlete  `json:"athlete"`
-	Team             ResultTeam     `json:"team"`
-	RelayTeamName    *string        `json:"relay_team_name"`
-	MeetStateCode    *string        `json:"meet_state_code"`
-	Meet             ResultMeet     `json:"meet"`
-	Event            ResultEvent    `json:"event"`
-	Division         ResultDivision `json:"division"`
-	Mark             ResultMark     `json:"mark"`
-	Wind             *float64       `json:"wind"`
-	IsLegal          bool           `json:"is_legal"`
-	InvalidStatus    *string        `json:"invalid_status"`
-	Place            *int           `json:"place"` // the main place: within the meet event round
-	FlightPlace      *int           `json:"flight_place"`
-	FlightGroupPlace *int           `json:"flight_group_place"`
-	Points           *float64       `json:"points"`
-	IsOfficial       bool           `json:"is_official"`
-	IsValid          bool           `json:"is_valid"`
+	ID               int64               `json:"id"`
+	MeetID           int64               `json:"meet_id"`
+	AthleteID        *int64              `json:"athlete_id"`
+	TeamID           *int64              `json:"team_id"`
+	EventID          int64               `json:"event_id"`
+	BaseEventID      int64               `json:"base_event_id"`
+	RelayTeamID      *int64              `json:"relay_team_id"`
+	IsRelayTeam      bool                `json:"is_relay_team"`
+	Sport            string              `json:"sport"`
+	Gender           string              `json:"gender"`
+	Level            string              `json:"level"`
+	Round            string              `json:"round"`
+	At               string              `json:"at"`
+	IsIndoor         bool                `json:"is_indoor"`
+	TimingType       string              `json:"timing_type"`
+	Athlete          ResultAthlete       `json:"athlete"`
+	Team             ResultTeam          `json:"team"`
+	RelayTeamName    *string             `json:"relay_team_name"`
+	MeetStateCode    *string             `json:"meet_state_code"`
+	Meet             ResultMeet          `json:"meet"`
+	Event            ResultEvent         `json:"event"`
+	Division         ResultDivision      `json:"division"`
+	Mark             ResultMark          `json:"mark"`
+	Wind             *float64            `json:"wind"`
+	IsLegal          bool                `json:"is_legal"`
+	InvalidStatus    *string             `json:"invalid_status"`
+	Place            *int                `json:"place"` // the main place: within the meet event round
+	FlightPlace      *int                `json:"flight_place"`
+	FlightGroupPlace *int                `json:"flight_group_place"`
+	Points           *float64            `json:"points"`
+	IsOfficial       bool                `json:"is_official"`
+	IsValid          bool                `json:"is_valid"`
+	Achievements     []ResultAchievement `json:"achievements"`
 }
 
 const maxPerPage = 100 // server cap
@@ -264,4 +325,17 @@ func (c *Client) GetRaw(ctx context.Context, path string) (json.RawMessage, erro
 		return nil, err
 	}
 	return raw, nil
+}
+
+// GetData fetches an unpaginated {"data": [...]} catalog endpoint without
+// sending cursor/per_page query parameters.
+func (c *Client) GetData(ctx context.Context, path string) ([]json.RawMessage, error) {
+	var p page
+	if err := c.Get(ctx, path, nil, &p); err != nil {
+		return nil, err
+	}
+	if p.Data == nil {
+		return []json.RawMessage{}, nil
+	}
+	return p.Data, nil
 }

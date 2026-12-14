@@ -68,9 +68,9 @@ Conventions already adopted (keep consistent with them):
   any label
 - **no silent no-ops**: a flag or argument the command cannot honor is an
   error, never ignored. List commands are `cobra.NoArgs`; `--units` is
-  scoped to `result list` (the only place a mark renders as one value);
-  `--json`/`--csv` are honored by every command that outputs data,
-  `version` included
+  scoped to commands that render a mark as one value (`result list`,
+  `benchmark list`); `--json`/`--csv` are honored by every command that
+  outputs data, `version` included
 - **server enums live in internal/api/enums.go**, read by both surfaces —
   commands for help text, completions, and pre-request validation, MCP for
   input schemas. Never restate the values inline: the `road` gap happened

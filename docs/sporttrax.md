@@ -21,9 +21,11 @@ sporttrax is a fast, cross-platform CLI for the SportTrax APIs.
 
 ### SEE ALSO
 
+* [sporttrax achievement-type](sporttrax_achievement-type.md)	 - Work with achievement types
 * [sporttrax athlete](sporttrax_athlete.md)	 - Work with athletes
 * [sporttrax auth](sporttrax_auth.md)	 - Authenticate with the SportTrax API
 * [sporttrax base-event](sporttrax_base-event.md)	 - Work with base events
+* [sporttrax benchmark](sporttrax_benchmark.md)	 - Work with benchmarks
 * [sporttrax env](sporttrax_env.md)	 - Inspect SportTrax environments
 * [sporttrax event](sporttrax_event.md)	 - Work with events
 * [sporttrax mcp](sporttrax_mcp.md)	 - Run an MCP server exposing SportTrax data as AI tools

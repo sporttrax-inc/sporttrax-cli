@@ -72,6 +72,8 @@ func stubResultsAPI(t *testing.T) (*httptest.Server, *atomic.Int32, *atomic.Valu
 			"wind": 1.2, "is_legal": true, "invalid_status": null,
 			"place": 1, "flight_place": 2, "flight_group_place": 3,
 			"points": 10.5, "is_official": true, "is_valid": true,
+			"achievements": [{"type": "personal_record", "abbr": "PR", "benchmark_id": null},
+				{"type": "met_qualifying_standard", "abbr": "SQ", "benchmark_id": 42}],
 			"future_field": "surprise"}`)
 	})
 	srv := httptest.NewServer(mux)
@@ -247,6 +249,7 @@ func TestResultViewTSVAndJSON(t *testing.T) {
 		"Flight group place\t3",
 		"Points\t10.5",
 		"Official\ttrue",
+		"Achievements\tPR, SQ (#42)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("view missing %q:\n%s", want, out)
@@ -371,5 +374,64 @@ func TestLimitAllDoesNotWarnOnValidationFailure(t *testing.T) {
 	}
 	if requests.Load() != 0 {
 		t.Fatalf("expected 0 requests, got %d", requests.Load())
+	}
+}
+
+func TestResultListExtendedFiltersAndMultiIDs(t *testing.T) {
+	setupCLITest(t)
+	srv, requests, lastQuery := stubResultsAPI(t)
+
+	_, _, err := runCommand(t, "--api-url", srv.URL, "result", "list",
+		"--meet", "4821,4822", "--athlete", "992", "--athlete", "993",
+		"--base-event", "1", "--bib", "314",
+		"--achievement", "personal_record,tied_personal_record",
+		"--benchmark", "42,43", "--valid", "true",
+		"--invalid-status", "dnf,dq",
+		"--mark-lte", "11.00", "--mark-unit", "metric", "--sort", "mark")
+	if err != nil {
+		t.Fatalf("result list extended filters: %v", err)
+	}
+	q := lastQuery.Load().(url.Values)
+	for param, want := range map[string]string{
+		"filter[meet_id]":        "4821,4822",
+		"filter[athlete_id]":     "992,993",
+		"filter[base_event_id]":  "1",
+		"filter[bib]":            "314",
+		"filter[achievement]":    "personal_record,tied_personal_record",
+		"filter[benchmark_id]":   "42,43",
+		"filter[is_valid]":       "1",
+		"filter[invalid_status]": "dnf,dq",
+		"filter[mark_lte]":       "11.00",
+		"mark_unit":              "metric",
+		"sort":                   "mark",
+	} {
+		if got := q.Get(param); got != want {
+			t.Fatalf("%s = %q, want %q", param, got, want)
+		}
+	}
+
+	requests.Store(0)
+	tooMany := make([]string, 51)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("%d", i+1)
+	}
+	for _, args := range [][]string{
+		{"result", "list", "--athlete", "992", "--bib", "314"},
+		{"result", "list", "--meet", "4821", "--bib", "0"},
+		{"result", "list", "--meet", "4821", "--mark-lte", "11.00"},
+		{"result", "list", "--meet", "4821", "--sort", "mark"},
+		{"result", "list", "--meet", "4821", "--sort", "-mark"},
+		{"result", "list", "--meet", "4821", "--base-event", "1", "--mark-unit", "english"},
+		{"result", "list", "--meet", "4821", "--achievement", "world_record"},
+		{"result", "list", "--meet", "4821", "--invalid-status", "oops"},
+		{"result", "list", "--meet", "4821", "--valid", "maybe"},
+		{"result", "list", "--meet", strings.Join(tooMany, ",")},
+	} {
+		if _, _, err := runCommand(t, append([]string{"--api-url", srv.URL}, args...)...); err == nil {
+			t.Errorf("%v must fail validation before request", args)
+		}
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("validation must precede any request, got %d", requests.Load())
 	}
 }

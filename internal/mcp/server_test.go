@@ -84,6 +84,27 @@ func stubAPI(t *testing.T) (*httptest.Server, *[]string) {
 		fmt.Fprint(w, `{"id": 1, "constant": "100-meter-hurdles", "tfrrs_code": "100h",
 			"future_field": "surprise"}`)
 	})
+	mux.HandleFunc("/public-api/v1/benchmarks", func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data": [
+			{"id": 42, "type": "qualifying_standard", "abbr": "SQ", "event_id": 1, "base_event_id": 1,
+			 "mark": {"value": "11.00", "type": "time", "display": "11.00"},
+			 "set": {"id": 5, "name": "2026 State Standards"},
+			 "team_country_state_code": "US-UT", "future_field": "surprise"}
+		], "links": {"next": null}}`)
+	})
+	mux.HandleFunc("/public-api/v1/benchmarks/42", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id": 42, "type": "qualifying_standard", "abbr": "SQ", "future_field": "surprise"}`)
+	})
+	mux.HandleFunc("/public-api/v1/achievement-types", func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data": [
+			{"type": "personal_record", "abbr": "PR", "name": "Personal Record", "description": "Best mark", "future_field": "surprise"}
+		]}`)
+	})
 	mux.HandleFunc("/public-api/v1/athletes/992", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"id": 992, "first_name": "Maya", "last_name": "Rivera", "future_field": "surprise"}`)
@@ -124,6 +145,10 @@ func TestToolsAreRegisteredWithSchemas(t *testing.T) {
 	srv, _ := stubAPI(t)
 	session := connect(t, srv.URL)
 
+	if initRes := session.InitializeResult(); initRes == nil || !strings.Contains(initRes.Instructions, "whoami") {
+		t.Fatalf("MCP server must advertise initialization instructions, got %+v", initRes)
+	}
+
 	tools, err := session.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
@@ -139,6 +164,8 @@ func TestToolsAreRegisteredWithSchemas(t *testing.T) {
 		"list_results", "get_result",
 		"list_events", "get_event",
 		"list_base_events", "get_base_event",
+		"list_benchmarks", "get_benchmark",
+		"list_achievement_types",
 		"get_athlete", "get_team",
 	}
 	for _, name := range want {
@@ -546,6 +573,8 @@ func TestToolsRejectNonPositiveIDsBeforeRequest(t *testing.T) {
 		{"list_events", map[string]any{"base_event_id": -1}},
 		{"list_events", map[string]any{"base_event_id": 0}},
 		{"list_events", map[string]any{"multi_event_id": 0}},
+		{"get_benchmark", map[string]any{"id": 0}},
+		{"list_benchmarks", map[string]any{"event_id": 0}},
 	} {
 		res, err := session.CallTool(context.Background(), &sdk.CallToolParams{Name: tc.tool, Arguments: tc.args})
 		if err == nil && !res.IsError {
@@ -554,5 +583,148 @@ func TestToolsRejectNonPositiveIDsBeforeRequest(t *testing.T) {
 	}
 	if hits != 0 {
 		t.Fatalf("ID validation must precede any API request, got %d requests", hits)
+	}
+}
+
+func TestBenchmarkAndAchievementTypeTools(t *testing.T) {
+	srv, queries := stubAPI(t)
+	session := connect(t, srv.URL)
+
+	res, err := session.CallTool(context.Background(), &sdk.CallToolParams{
+		Name: "list_benchmarks",
+		Arguments: map[string]any{
+			"base_event_id":           1,
+			"level":                   "high_school",
+			"team_country_state_code": "US-UT",
+			"types":                   []string{"qualifying_standard"},
+			"limit":                   5,
+		},
+	})
+	if err != nil {
+		t.Fatalf("list_benchmarks: %v", err)
+	}
+	var envelope struct {
+		Data  []map[string]any `json:"data"`
+		Count int              `json:"count"`
+	}
+	if err := json.Unmarshal([]byte(textOf(t, res)), &envelope); err != nil {
+		t.Fatalf("not JSON: %v", err)
+	}
+	if envelope.Count != 1 || envelope.Data[0]["future_field"] != "surprise" {
+		t.Fatalf("list_benchmarks must pass server fields through: %v", envelope)
+	}
+	for _, want := range []string{
+		"filter%5Bbase_event_id%5D=1",
+		"filter%5Blevel%5D=high_school",
+		"filter%5Bteam_country_state_code%5D=US-UT",
+		"filter%5Btype%5D=qualifying_standard",
+		"per_page=5",
+	} {
+		if !strings.Contains((*queries)[0], want) {
+			t.Fatalf("missing %q in %q", want, (*queries)[0])
+		}
+	}
+
+	res, err = session.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "get_benchmark",
+		Arguments: map[string]any{"id": 42},
+	})
+	if err != nil {
+		t.Fatalf("get_benchmark: %v", err)
+	}
+	var bench map[string]any
+	if err := json.Unmarshal([]byte(textOf(t, res)), &bench); err != nil {
+		t.Fatalf("not JSON: %v", err)
+	}
+	if bench["abbr"] != "SQ" || bench["future_field"] != "surprise" {
+		t.Fatalf("unexpected get_benchmark payload: %v", bench)
+	}
+
+	*queries = nil
+	res, err = session.CallTool(context.Background(), &sdk.CallToolParams{Name: "list_achievement_types"})
+	if err != nil {
+		t.Fatalf("list_achievement_types: %v", err)
+	}
+	if err := json.Unmarshal([]byte(textOf(t, res)), &envelope); err != nil {
+		t.Fatalf("not JSON: %v", err)
+	}
+	if envelope.Count != 1 || envelope.Data[0]["future_field"] != "surprise" {
+		t.Fatalf("list_achievement_types must pass server fields through: %v", envelope)
+	}
+	if len(*queries) != 1 || (*queries)[0] != "" {
+		t.Fatalf("list_achievement_types must not send pagination params: %v", *queries)
+	}
+
+	*queries = nil
+	res, err = session.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "list_benchmarks",
+		Arguments: map[string]any{"types": []string{"bogus"}},
+	})
+	if (err == nil && !res.IsError) || len(*queries) != 0 {
+		t.Fatalf("invalid benchmark type must fail before request (requests=%d)", len(*queries))
+	}
+}
+
+func TestListResultsExtendedFiltersAndValidation(t *testing.T) {
+	srv, queries := stubAPI(t)
+	session := connect(t, srv.URL)
+
+	res, err := session.CallTool(context.Background(), &sdk.CallToolParams{
+		Name: "list_results",
+		Arguments: map[string]any{
+			"meet_ids":         []int{4821, 4822},
+			"base_event_id":    1,
+			"bib":              314,
+			"achievements":     []string{"personal_record", "tied_personal_record"},
+			"benchmark_ids":    []int{42, 43},
+			"valid":            true,
+			"invalid_statuses": []string{"dnf", "dq"},
+			"mark_lte":         "11.00",
+			"mark_unit":        "metric",
+			"sort":             "mark",
+		},
+	})
+	if err != nil {
+		t.Fatalf("list_results extended: %v", err)
+	}
+	_ = textOf(t, res)
+	q := (*queries)[0]
+	for _, want := range []string{
+		"filter%5Bmeet_id%5D=4821%2C4822",
+		"filter%5Bbase_event_id%5D=1",
+		"filter%5Bbib%5D=314",
+		"filter%5Bachievement%5D=personal_record%2Ctied_personal_record",
+		"filter%5Bbenchmark_id%5D=42%2C43",
+		"filter%5Bis_valid%5D=1",
+		"filter%5Binvalid_status%5D=dnf%2Cdq",
+		"filter%5Bmark_lte%5D=11.00",
+		"mark_unit=metric",
+		"sort=mark",
+	} {
+		if !strings.Contains(q, want) {
+			t.Fatalf("missing %q in %q", want, q)
+		}
+	}
+
+	*queries = nil
+	for _, bad := range []map[string]any{
+		{"athlete_id": 992, "bib": 314},
+		{"meet_id": 4821, "mark_lte": "11.00"},
+		{"meet_id": 4821, "sort": "mark"},
+		{"meet_id": 4821, "base_event_id": 1, "mark_unit": "english"},
+		{"meet_id": 4821, "achievements": []string{"world_record"}},
+		{"meet_id": 4821, "invalid_statuses": []string{"oops"}},
+		{"meet_ids": []int{0}},
+	} {
+		res, err := session.CallTool(context.Background(), &sdk.CallToolParams{
+			Name:      "list_results",
+			Arguments: bad,
+		})
+		if err == nil && !res.IsError {
+			t.Errorf("list_results %v must be rejected before request", bad)
+		}
+	}
+	if len(*queries) != 0 {
+		t.Fatalf("validation must precede any request, got %d", len(*queries))
 	}
 }
