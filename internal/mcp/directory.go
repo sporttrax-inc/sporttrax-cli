@@ -22,8 +22,14 @@ type getTeamArgs struct {
 }
 
 func registerAthleteTools(s *sdk.Server, client *api.Client) {
+	athleteSchema, err := positiveIDSchema[getAthleteArgs]()
+	if err != nil {
+		panic(err) // static schema construction; fails only on a programming error
+	}
 	sdk.AddTool(s, &sdk.Tool{
-		Name: "get_athlete",
+		Name:        "get_athlete",
+		InputSchema: athleteSchema,
+		Annotations: readOnlyToolAnnotations(),
 		Description: "Fetch one athlete by numeric ID. Returns (id, first_name, last_name, gender, " +
 			"hs_graduation_year). There is no athlete search — get IDs from the athlete_id on " +
 			"result records returned by list_results.",
@@ -40,8 +46,14 @@ func registerAthleteTools(s *sdk.Server, client *api.Client) {
 }
 
 func registerTeamTools(s *sdk.Server, client *api.Client) {
+	teamSchema, err := positiveIDSchema[getTeamArgs]()
+	if err != nil {
+		panic(err) // static schema construction; fails only on a programming error
+	}
 	sdk.AddTool(s, &sdk.Tool{
-		Name: "get_team",
+		Name:        "get_team",
+		InputSchema: teamSchema,
+		Annotations: readOnlyToolAnnotations(),
 		Description: "Fetch one team by numeric ID. Returns (id, name, display_name, abbr, level, " +
 			"sport, team_type, city, state_code). There is no team search — get IDs from the " +
 			"team_id on result records returned by list_results.",

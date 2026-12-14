@@ -321,3 +321,127 @@ func TestListStopsOnPaginationLoop(t *testing.T) {
 		t.Fatalf("expected 2 requests before detecting loop, got %d", hits.Load())
 	}
 }
+
+func TestHostStripsTrailingDot(t *testing.T) {
+	for input, want := range map[string]string{
+		"https://sporttrax.com.":          "sporttrax.com",
+		"https://SportTrax.COM.:443":      "sporttrax.com:443",
+		"https://staging.sporttrax.com..": "staging.sporttrax.com",
+	} {
+		got, err := Host(input)
+		if err != nil || got != want {
+			t.Errorf("Host(%q) = %q err=%v, want %q", input, got, err, want)
+		}
+	}
+}
+
+func TestValidateBaseURLRejectsWhitespaceAndTraversal(t *testing.T) {
+	for _, bad := range []string{
+		"https://sporttrax.com/foo bar",
+		"https://sporttrax.com/../admin",
+		"https://.",
+		"https://sporttrax.com\n",
+	} {
+		if err := ValidateBaseURL(bad); err == nil {
+			t.Errorf("ValidateBaseURL(%q) = nil, want error", bad)
+		}
+	}
+}
+
+func TestRetryAfterHandlesHugeValuesWithoutOverflow(t *testing.T) {
+	for _, header := range []string{"91", "9223372037", "999999999999999999999999"} {
+		resp := &http.Response{Header: http.Header{}}
+		resp.Header.Set("Retry-After", header)
+		if got := retryAfter(resp); got <= maxRetryAfter {
+			t.Errorf("retryAfter(%q) = %v, want > %v", header, got, maxRetryAfter)
+		}
+	}
+}
+
+func TestStatusErrorSanitizesServerMessageAndHeaders(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"message":"denied \u001b]0;pwned\u0007\u202eok"}`))
+	}))
+	defer srv.Close()
+
+	err := New(srv.URL, "t", false).Get(context.Background(), "/meets", nil, nil)
+	if err == nil {
+		t.Fatal("want error")
+	}
+	if strings.ContainsAny(err.Error(), "\x1b\x07\u202e") {
+		t.Fatalf("status error leaked control/bidi sequence: %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), "denied ok") {
+		t.Fatalf("unexpected sanitized error: %q", err.Error())
+	}
+
+	header := http.Header{}
+	header.Set("Retry-After", "60\x1b[2J")
+	err = statusError(http.StatusTooManyRequests, header, nil)
+	if strings.ContainsRune(err.Error(), 0x1b) {
+		t.Fatalf("Retry-After error leaked escape sequence: %q", err.Error())
+	}
+}
+
+func TestListEnforcesCumulativeCaps(t *testing.T) {
+	origPages := maxListPages
+	maxListPages = 3
+	t.Cleanup(func() { maxListPages = origPages })
+
+	var pageNum atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := pageNum.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"data":[{"id":%d}],"links":{"next":"/things?cursor=c%d"}}`, n, n)
+	}))
+	defer srv.Close()
+
+	_, err := New(srv.URL, "t", false).List(context.Background(), "/things", nil, 0)
+	if err == nil || !strings.Contains(err.Error(), "page list limit") {
+		t.Fatalf("want page-limit error, got %v", err)
+	}
+
+	maxListPages = origPages
+	origBytes := maxListBytes
+	maxListBytes = 32
+	t.Cleanup(func() { maxListBytes = origBytes })
+
+	_, err = New(srv.URL, "t", false).List(context.Background(), "/things", nil, 0)
+	if err == nil || !strings.Contains(err.Error(), "list limit") {
+		t.Fatalf("want byte-limit error, got %v", err)
+	}
+}
+
+func TestCheckRedirectRejectsCredentialsAndUnsupportedSchemes(t *testing.T) {
+	origin, err := http.NewRequest(http.MethodGet, "https://sporttrax.com/public-api/v1/meets", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	via := []*http.Request{origin}
+
+	for _, target := range []string{
+		"https://user:pass@sporttrax.com/public-api/v1/meets",
+		"file://sporttrax.com/etc/passwd",
+		"ftp://sporttrax.com/public-api/v1/meets",
+	} {
+		req, err := http.NewRequest(http.MethodGet, target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkRedirect(req, via); !errors.Is(err, errRedirectRefused) {
+			t.Errorf("checkRedirect(%q) = %v, want errRedirectRefused", target, err)
+		}
+	}
+}
+
+func TestInsecureClientClonesDefaultTransport(t *testing.T) {
+	c := New("https://localhost:8555", "t", true)
+	tr, ok := c.HTTP.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("expected *http.Transport, got %T", c.HTTP.Transport)
+	}
+	if tr.Proxy == nil || tr.TLSHandshakeTimeout == 0 {
+		t.Fatalf("insecure transport must clone http.DefaultTransport (proxySet=%v TLSHandshakeTimeout=%v)", tr.Proxy != nil, tr.TLSHandshakeTimeout)
+	}
+}

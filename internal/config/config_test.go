@@ -98,8 +98,12 @@ func TestIsBuiltinHostIgnoresPort(t *testing.T) {
 		"sporttrax.com",
 		"sporttrax.com:443",
 		"SPORTTRAX.COM:443",
+		"sporttrax.com.",
+		"sporttrax.com.:443",
 		"staging.sporttrax.com:443",
+		"staging.sporttrax.com.",
 		"testing.sporttrax.com:8443",
+		"testing.sporttrax.com.",
 	} {
 		if !IsBuiltinHost(host) {
 			t.Errorf("IsBuiltinHost(%q) = false, want true", host)
@@ -114,5 +118,40 @@ func TestIsBuiltinHostIgnoresPort(t *testing.T) {
 		if IsBuiltinHost(host) {
 			t.Errorf("IsBuiltinHost(%q) = true, want false", host)
 		}
+	}
+}
+
+func TestDirIgnoresRelativeXDGConfigHome(t *testing.T) {
+	if filepath.Separator != '/' {
+		t.Skip("XDG_CONFIG_HOME is Unix-only")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "relative/path")
+
+	dir, err := Dir()
+	if err != nil {
+		t.Fatalf("Dir: %v", err)
+	}
+	want := filepath.Join(home, ".config", "sporttrax-cli")
+	if dir != want {
+		t.Fatalf("Dir() = %q, want %q (relative XDG_CONFIG_HOME must be ignored)", dir, want)
+	}
+}
+
+func TestLoadRefusesWorldWritableConfig(t *testing.T) {
+	if filepath.Separator != '/' {
+		t.Skip("mode bits are not meaningful on Windows")
+	}
+	writeConfig(t, "environments:\n  local:\n    api_url: https://local.example\n")
+	path, err := File()
+	if err != nil {
+		t.Fatalf("File: %v", err)
+	}
+	if err := os.Chmod(path, 0o666); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "world-writable") {
+		t.Fatalf("Load() must refuse world-writable config.yaml, got err=%v", err)
 	}
 }

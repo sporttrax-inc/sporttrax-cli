@@ -12,8 +12,8 @@ import (
 	"io"
 	"os"
 	"runtime"
-	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/lipgloss/table"
@@ -37,9 +37,12 @@ func IsTTY(w io.Writer) bool {
 func Sanitize(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
-		case r == '\t' || r == '\n' || r == '\r':
+		case r == '\t' || r == '\n' || r == '\r' || r == 0x2028 || r == 0x2029:
 			return ' '
 		case r < 0x20, r == 0x7f, r >= 0x80 && r <= 0x9f:
+			return -1
+		case r == 0x061c, r == 0x200e, r == 0x200f,
+			r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
 			return -1
 		}
 		return r
@@ -112,7 +115,9 @@ func KeyValues(w io.Writer, pairs [][2]string) error {
 // terminal escapes, for the program that opens the file instead of the
 // terminal that prints it.
 func csvSafe(s string) string {
-	trimmed := strings.TrimLeft(s, " ")
+	trimmed := strings.TrimLeftFunc(s, func(r rune) bool {
+		return unicode.IsSpace(r) || r == '\ufeff'
+	})
 	if trimmed == "" {
 		return s
 	}
@@ -121,13 +126,36 @@ func csvSafe(s string) string {
 		return "'" + s
 	case '-':
 		// A leading minus is usually data here — wind, points, a
-		// descending sort value — so only guard what isn't a number.
-		if _, err := strconv.ParseFloat(trimmed, 64); err == nil {
+		// descending sort value — so only guard what isn't a plain finite
+		// decimal number (rejecting "-Inf", "-NaN", hex floats, etc.).
+		if isPlainNegativeNumber(trimmed) {
 			return s
 		}
 		return "'" + s
 	}
 	return s
+}
+
+func isPlainNegativeNumber(s string) bool {
+	if len(s) < 2 || s[0] != '-' {
+		return false
+	}
+	digits := 0
+	dots := 0
+	for i := 1; i < len(s); i++ {
+		switch {
+		case s[i] >= '0' && s[i] <= '9':
+			digits++
+		case s[i] == '.':
+			dots++
+			if dots > 1 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return digits > 0
 }
 
 // csvRow prepares one record: sanitized like every other rendered form,

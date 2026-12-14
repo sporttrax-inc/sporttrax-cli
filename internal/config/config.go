@@ -64,7 +64,7 @@ func Units() string {
 	if err != nil {
 		return ""
 	}
-	data, err := os.ReadFile(path) //nolint:gosec // fixed path from File(), not user input
+	data, err := readConfigFile(path)
 	if err != nil {
 		return ""
 	}
@@ -90,21 +90,31 @@ func Builtin() map[string]Environment {
 	}
 }
 
-// hostOf extracts the host of an environment's API URL, "" when unparsable.
+// hostOf extracts the normalized host of an environment's API URL, "" when
+// unparsable. Trailing DNS root dots are stripped to match api.Host.
 func hostOf(apiURL string) string {
 	u, err := url.Parse(apiURL)
-	if err != nil {
+	if err != nil || u.Host == "" {
 		return ""
 	}
-	return u.Host
+	if h, port, err := net.SplitHostPort(u.Host); err == nil {
+		h = strings.TrimRight(h, ".")
+		if h == "" {
+			return ""
+		}
+		return net.JoinHostPort(h, port)
+	}
+	return strings.TrimRight(u.Host, ".")
 }
 
-// hostnameOf strips an optional :port from a host string.
+// hostnameOf strips an optional :port, IPv6 brackets, and trailing DNS root
+// dots from a host string so forms like "sporttrax.com." or
+// "sporttrax.com.:443" normalize to the same hostname.
 func hostnameOf(host string) string {
 	if h, _, err := net.SplitHostPort(host); err == nil {
-		return h
+		host = h
 	}
-	return host
+	return strings.TrimRight(strings.Trim(host, "[]"), ".")
 }
 
 // IsBuiltinHost reports whether host belongs to a stock environment. Those
@@ -153,7 +163,7 @@ func Dir() (string, error) {
 		}
 		return filepath.Join(base, "sporttrax-cli"), nil
 	}
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" && filepath.IsAbs(xdg) {
 		return filepath.Join(xdg, "sporttrax-cli"), nil
 	}
 	home, err := os.UserHomeDir()
@@ -180,7 +190,7 @@ func Load() (map[string]Environment, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(path) //nolint:gosec // fixed path from File(), not user input
+	data, err := readConfigFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return envs, nil
 	}
@@ -242,4 +252,21 @@ func merge(base, override Environment) Environment {
 		base.Pusher.Port = override.Pusher.Port
 	}
 	return base
+}
+
+// readConfigFile reads config.yaml after rejecting world-writable files on
+// Unix: config.yaml vouches for hosts allowed to receive SPORTTRAX_API_TOKEN
+// and can opt an environment into insecure TLS, so other local users must not
+// be able to modify it.
+func readConfigFile(path string) ([]byte, error) {
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode().Perm()&0o002 != 0 {
+			return nil, fmt.Errorf("refusing to read world-writable config %s — run `chmod 600 %s`", path, path)
+		}
+	}
+	return os.ReadFile(path) //nolint:gosec // fixed path from File(), not user input
 }

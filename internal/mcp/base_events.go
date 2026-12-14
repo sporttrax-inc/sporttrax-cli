@@ -38,9 +38,14 @@ func registerBaseEventTools(s *sdk.Server, client *api.Client) {
 	if err != nil {
 		panic(err) // static schema construction; fails only on a programming error
 	}
+	getBaseEventSchema, err := positiveIDSchema[getBaseEventArgs]()
+	if err != nil {
+		panic(err) // static schema construction; fails only on a programming error
+	}
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "list_base_events",
 		InputSchema: baseEventsSchema,
+		Annotations: readOnlyToolAnnotations(),
 		Description: "List the ungendered event catalog — the events themselves, independent of gender. " +
 			"Returns {data, count, has_more}: data records are (id, constant, sport, sport_group, " +
 			"mark_type, distance_type, total_distance, total_distance_unit) plus a boolean " +
@@ -67,7 +72,9 @@ func registerBaseEventTools(s *sdk.Server, client *api.Client) {
 	})
 
 	sdk.AddTool(s, &sdk.Tool{
-		Name: "get_base_event",
+		Name:        "get_base_event",
+		InputSchema: getBaseEventSchema,
+		Annotations: readOnlyToolAnnotations(),
 		Description: "Fetch one base event by its numeric ID. Returns the full catalog record as " +
 			"JSON, including its sport group, mark type, distance, and boolean classification.",
 	}, func(ctx context.Context, req *sdk.CallToolRequest, args getBaseEventArgs) (*sdk.CallToolResult, any, error) {

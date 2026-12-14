@@ -13,12 +13,16 @@ jobs:
     permissions:
       # Creating the GitHub release and uploading the archives.
       contents: write
+      # Signing SLSA build-provenance attestations for release archives.
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # goreleaser derives the changelog from the commit range since
           # the previous tag.
           fetch-depth: 0
+          persist-credentials: false
 
       # Releasing from CI rather than a laptop is the point of this
       # workflow: the binaries are built on the toolchain go.mod resolves
@@ -26,7 +30,7 @@ jobs:
       # go1.26.4 shipped GO-2026-5856 in crypto/tls, reachable from every
       # request this client makes — a release cut on that toolchain would
       # have carried it.
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           check-latest: true
@@ -37,10 +41,11 @@ jobs:
       # Gate the release on a clean scan of the toolchain being shipped,
       # not just of main at some earlier point in time.
       - name: Vulnerability scan
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
-      - uses: goreleaser/goreleaser-action@v7
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
+          version: v2.20.6
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -49,3 +54,11 @@ jobs:
           # A fine-grained PAT with Contents: read and write on that
           # repository is enough.
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt

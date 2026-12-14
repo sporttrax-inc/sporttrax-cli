@@ -404,9 +404,66 @@ func TestAuthAndMCPRejectStrayArgsAndStructuredFlags(t *testing.T) {
 func TestInsecureRefusedForBuiltinHostWithExplicitPort(t *testing.T) {
 	setupCLITest(t)
 
-	_, _, err := runCommand(t, "--api-url", "https://sporttrax.com:443", "--insecure", "auth", "status")
-	if err == nil || !strings.Contains(err.Error(), "refusing to disable TLS") {
-		t.Fatalf("sporttrax.com:443 --insecure must be refused, got %v", err)
+	for _, u := range []string{
+		"https://sporttrax.com:443",
+		"https://sporttrax.com.",
+		"https://sporttrax.com.:443",
+		"https://staging.sporttrax.com.",
+	} {
+		_, _, err := runCommand(t, "--api-url", u, "--insecure", "auth", "status")
+		if err == nil || !strings.Contains(err.Error(), "refusing to disable TLS") {
+			t.Errorf("%s --insecure must be refused, got %v", u, err)
+		}
+	}
+}
+
+func TestAuthLoginRejectsOversizedAndMalformedToken(t *testing.T) {
+	setupCLITest(t)
+	srv := stubMeAPI(t)
+	t.Setenv("SPORTTRAX_API_TOKEN", "")
+
+	rootCmd.SetIn(strings.NewReader(strings.Repeat("a", maxTokenInputBytes+10)))
+	defer rootCmd.SetIn(nil)
+	if _, _, err := runCommand(t, "--api-url", srv.URL, "auth", "login", "--with-token"); err == nil || !strings.Contains(err.Error(), "exceeded") {
+		t.Fatalf("oversized stdin must fail, got %v", err)
+	}
+
+	rootCmd.SetIn(strings.NewReader("line1\nline2\n"))
+	if _, _, err := runCommand(t, "--api-url", srv.URL, "auth", "login", "--with-token"); err == nil || !strings.Contains(err.Error(), "whitespace") {
+		t.Fatalf("multi-line token must fail validation, got %v", err)
+	}
+}
+
+func TestEnvListShowsInsecureFlag(t *testing.T) {
+	setupCLITest(t)
+	cfgDir := os.Getenv("XDG_CONFIG_HOME") + "/sporttrax-cli"
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "environments:\n  local:\n    api_url: https://localhost:8555\n    insecure: true\n"
+	if err := os.WriteFile(cfgDir+"/config.yaml", []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, err := runCommand(t, "env", "list", "--json")
+	if err != nil {
+		t.Fatalf("env list --json: %v", err)
+	}
+	var envs []map[string]any
+	if err := json.Unmarshal([]byte(out), &envs); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	foundLocal := false
+	for _, e := range envs {
+		if e["name"] == "local" {
+			foundLocal = true
+			if e["insecure"] != true {
+				t.Fatalf("local env must report insecure: true, got %v", e)
+			}
+		}
+	}
+	if !foundLocal {
+		t.Fatalf("local env missing from env list: %v", envs)
 	}
 }
 

@@ -59,15 +59,25 @@ if [ -z "$version" ]; then
 	# Read the tag off the /releases/latest redirect rather than the API,
 	# which is rate limited to 60 requests an hour per address — shared
 	# NATs at a school would hit that.
-	latest_url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+	latest_url=$(curl --proto '=https' --tlsv1.2 -fsSLI -o /dev/null -w '%{url_effective}' \
 		"https://github.com/$REPO/releases/latest") ||
 		die "could not reach GitHub to determine the latest version"
 	version=${latest_url##*/}
 fi
 version=${version#v} # tags are vX.Y.Z; artifacts are X.Y.Z
 
-[ -n "$version" ] && [ "$version" != "releases" ] ||
-	die "could not determine a version to install"
+# Validate version shape before interpolating into download URLs or file paths
+# so a malformed SPORTTRAX_VERSION or redirect cannot traverse directories or
+# inject query parameters.
+case "$version" in
+'' | *..* | *[!0-9A-Za-z._+-]*)
+	die "invalid version: $version"
+	;;
+[0-9]*.[0-9]*.[0-9]*) ;;
+*)
+	die "invalid version: $version (expected semver like 0.1.0)"
+	;;
+esac
 
 # --- install location -----------------------------------------------------
 
@@ -90,10 +100,10 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
 echo "Downloading $BINARY $version ($os/$arch)..."
-curl -fsSL -o "$tmp/$archive" "$base/$archive" ||
+curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/$archive" "$base/$archive" ||
 	die "could not download $archive
 Check that version $version exists: https://github.com/$REPO/releases"
-curl -fsSL -o "$tmp/checksums.txt" "$base/checksums.txt" ||
+curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/checksums.txt" "$base/checksums.txt" ||
 	die "could not download checksums.txt"
 
 if command -v sha256sum >/dev/null 2>&1; then
@@ -107,7 +117,11 @@ fi
 echo "Verifying checksum..."
 expected=$(awk -v f="$archive" '$2 == f { print $1; exit }' "$tmp/checksums.txt")
 [ -n "$expected" ] || die "$archive is not listed in checksums.txt"
-actual=$(cd "$tmp" && $sha_cmd "$archive" | cut -d' ' -f1)
+case "$expected" in
+*[!0-9a-fA-F]*) die "invalid checksum format for $archive in checksums.txt" ;;
+esac
+[ "${#expected}" -eq 64 ] || die "invalid checksum length for $archive in checksums.txt"
+actual=$(cd "$tmp" && $sha_cmd "./$archive" | cut -d' ' -f1)
 [ "$expected" = "$actual" ] || die "checksum mismatch for $archive
   expected $expected
   actual   $actual
@@ -116,15 +130,18 @@ Do not use this download."
 # --- install --------------------------------------------------------------
 
 tar -xzf "$tmp/$archive" -C "$tmp" "$BINARY" || die "could not extract $BINARY"
-chmod +x "$tmp/$BINARY"
+chmod 0755 "$tmp/$BINARY"
 
 mkdir -p "$install_dir" || die "could not create $install_dir"
-# Stage on the target filesystem before renaming so upgrades are atomic and
-# do not fail with ETXTBSY on Linux when the binary (e.g. `sporttrax mcp`)
-# is currently running.
-staged="$install_dir/.${BINARY}.tmp.$$"
+# Stage on the target filesystem via mktemp (O_CREAT|O_EXCL, unpredictable
+# name) before renaming so upgrades are atomic, never follow a pre-existing
+# symlink in a shared directory, and do not fail with ETXTBSY on Linux when
+# the binary (e.g. `sporttrax mcp`) is currently running.
+staged=$(mktemp "$install_dir/.${BINARY}.tmp.XXXXXX") ||
+	die "could not write to $install_dir
+Set SPORTTRAX_INSTALL_DIR to somewhere you can write, or re-run with sudo."
 trap 'rm -rf "$tmp" "$staged"' EXIT INT TERM
-cp "$tmp/$BINARY" "$staged" && chmod +x "$staged" && mv -f "$staged" "$install_dir/$BINARY" ||
+cat "$tmp/$BINARY" >"$staged" && chmod 0755 "$staged" && mv -f "$staged" "$install_dir/$BINARY" ||
 	die "could not write to $install_dir
 Set SPORTTRAX_INSTALL_DIR to somewhere you can write, or re-run with sudo."
 

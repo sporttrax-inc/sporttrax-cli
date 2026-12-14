@@ -11,6 +11,7 @@ import (
 	"github.com/sporttrax-inc/sporttrax-cli/internal/api"
 	"github.com/sporttrax-inc/sporttrax-cli/internal/auth"
 	"github.com/sporttrax-inc/sporttrax-cli/internal/cli"
+	"github.com/sporttrax-inc/sporttrax-cli/internal/ui"
 )
 
 // Exit codes follow gh's convention and are part of the CLI's contract:
@@ -27,7 +28,7 @@ func main() {
 	if code == 2 {
 		fmt.Fprintln(os.Stderr, "cancelled")
 	} else {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(os.Stderr, "error:", ui.Sanitize(err.Error()))
 	}
 	os.Exit(code)
 }

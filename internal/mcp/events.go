@@ -31,6 +31,7 @@ func listEventsSchema() (*jsonschema.Schema, error) {
 		return nil, err
 	}
 	schema.Properties["gender"].Enum = enumOf(api.Genders...)
+	setMinimumOne(schema, "base_event_id", "multi_event_id")
 	return schema, nil
 }
 
@@ -39,9 +40,14 @@ func registerEventTools(s *sdk.Server, client *api.Client) {
 	if err != nil {
 		panic(err) // static schema construction; fails only on a programming error
 	}
+	getEventSchema, err := positiveIDSchema[getEventArgs]()
+	if err != nil {
+		panic(err) // static schema construction; fails only on a programming error
+	}
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "list_events",
 		InputSchema: eventsSchema,
+		Annotations: readOnlyToolAnnotations(),
 		Description: "List the gendered events results are recorded against. Returns {data, count, " +
 			"has_more}: data records are (id, constant, name, name_with_gender, gender, " +
 			"base_event_id, multi_event_id); when has_more is true the window was truncated at limit " +
@@ -78,7 +84,9 @@ func registerEventTools(s *sdk.Server, client *api.Client) {
 	})
 
 	sdk.AddTool(s, &sdk.Tool{
-		Name: "get_event",
+		Name:        "get_event",
+		InputSchema: getEventSchema,
+		Annotations: readOnlyToolAnnotations(),
 		Description: "Fetch one gendered event by its numeric ID. Returns the full event record as " +
 			"JSON, including the base_event_id it instantiates.",
 	}, func(ctx context.Context, req *sdk.CallToolRequest, args getEventArgs) (*sdk.CallToolResult, any, error) {

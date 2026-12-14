@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"sort"
+	"strconv"
 
 	"github.com/spf13/cobra"
 
@@ -38,6 +39,7 @@ type envInfo struct {
 	Name          string `json:"name"`
 	APIURL        string `json:"api_url"`
 	Source        string `json:"source"`
+	Insecure      bool   `json:"insecure,omitempty"`
 	PusherAppKey  string `json:"pusher_app_key,omitempty"`
 	PusherCluster string `json:"pusher_cluster,omitempty"`
 	LoggedIn      bool   `json:"logged_in"`
@@ -64,6 +66,7 @@ func runEnvList(cmd *cobra.Command, args []string) error {
 			Name:          name,
 			APIURL:        env.APIURL,
 			Source:        "config",
+			Insecure:      env.Insecure,
 			PusherAppKey:  env.Pusher.AppKey,
 			PusherCluster: env.Pusher.Cluster,
 		}
@@ -91,7 +94,7 @@ func runEnvList(cmd *cobra.Command, args []string) error {
 	// TTY rows show masked keys and placeholders; piped TSV and CSV carry
 	// raw values so scripts and spreadsheets get lossless data.
 	isTTY := ui.IsTTY(out) && !csvOutput(cmd)
-	tbl := ui.Table{Headers: []string{"NAME", "API URL", "SOURCE", "PUSHER KEY", "LOGGED IN"}}
+	tbl := ui.Table{Headers: []string{"NAME", "API URL", "SOURCE", "PUSHER KEY", "LOGGED IN", "INSECURE"}}
 	for _, info := range infos {
 		pusherKey := info.PusherAppKey
 		if isTTY {
@@ -107,7 +110,9 @@ func runEnvList(cmd *cobra.Command, args []string) error {
 				loggedIn = "yes (" + info.TokenSource + ")"
 			}
 		}
-		tbl.Rows = append(tbl.Rows, []string{info.Name, info.APIURL, info.Source, pusherKey, loggedIn})
+		tbl.Rows = append(tbl.Rows, []string{
+			info.Name, info.APIURL, info.Source, pusherKey, loggedIn, strconv.FormatBool(info.Insecure),
+		})
 	}
 	if csvOutput(cmd) {
 		return tbl.RenderCSV(out)

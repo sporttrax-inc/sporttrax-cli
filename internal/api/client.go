@@ -18,6 +18,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/sporttrax-inc/sporttrax-cli/internal/version"
 )
@@ -56,9 +59,16 @@ func New(baseURL, token string, insecure bool) *Client {
 		CheckRedirect: checkRedirect,
 	}
 	if insecure {
-		httpClient.Transport = &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // the single sanctioned insecure site (CLAUDE.md): per-env or --insecure opt-in for self-signed dev certs
+		var transport *http.Transport
+		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+			transport = dt.Clone()
+		} else {
+			transport = &http.Transport{}
 		}
+		transport.TLSClientConfig = &tls.Config{
+			InsecureSkipVerify: true, //nolint:gosec // the single sanctioned insecure site (CLAUDE.md): per-env or --insecure opt-in for self-signed dev certs
+		}
+		httpClient.Transport = transport
 	}
 	return &Client{
 		BaseURL: strings.TrimRight(baseURL, "/"),
@@ -70,15 +80,23 @@ func New(baseURL, token string, insecure bool) *Client {
 var errRedirectRefused = errors.New("redirect refused")
 
 // checkRedirect keeps redirects within the same host and refuses scheme
-// downgrades (https -> http), preserving the CLI's HTTPS-only and
-// host-scoped token-egress guarantees.
+// downgrades (https -> http), non-HTTP schemes, and embedded credentials,
+// preserving the CLI's HTTPS-only and host-scoped token-egress guarantees.
 func checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return fmt.Errorf("stopped after 10 redirects: %w", errRedirectRefused)
 	}
+	if req.URL.User != nil {
+		return fmt.Errorf("refusing redirect with embedded credentials: %w", errRedirectRefused)
+	}
+	scheme := strings.ToLower(req.URL.Scheme)
+	if scheme != "https" && scheme != "http" {
+		return fmt.Errorf("refusing redirect to unsupported scheme %s: %w", req.URL.Scheme, errRedirectRefused)
+	}
 	origin := via[0].URL
-	if strings.EqualFold(origin.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-		return fmt.Errorf("refusing redirect that downgrades %s to %s: %w", origin.Scheme, req.URL.Scheme, errRedirectRefused)
+	prev := via[len(via)-1].URL
+	if (strings.EqualFold(origin.Scheme, "https") || strings.EqualFold(prev.Scheme, "https")) && scheme != "https" {
+		return fmt.Errorf("refusing redirect that downgrades %s to %s: %w", prev.Scheme, req.URL.Scheme, errRedirectRefused)
 	}
 	if !strings.EqualFold(origin.Host, req.URL.Host) {
 		return fmt.Errorf("refusing cross-host redirect from %s to %s: %w", origin.Host, req.URL.Host, errRedirectRefused)
@@ -86,8 +104,8 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-// Host returns the normalized (lowercase) host portion of the client's
-// base URL.
+// Host returns the normalized (lowercase, trailing-dot-stripped) host portion
+// of the client's base URL.
 func Host(baseURL string) (string, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil {
@@ -96,7 +114,18 @@ func Host(baseURL string) (string, error) {
 	if u.Host == "" {
 		return "", fmt.Errorf("invalid API URL %q: missing host (did you include https://?)", baseURL)
 	}
-	return strings.ToLower(u.Host), nil
+	if h, port, err := net.SplitHostPort(u.Host); err == nil {
+		h = strings.TrimRight(strings.ToLower(h), ".")
+		if h == "" {
+			return "", fmt.Errorf("invalid API URL %q: missing host (did you include https://?)", baseURL)
+		}
+		return net.JoinHostPort(h, port), nil
+	}
+	h := strings.TrimRight(strings.ToLower(u.Host), ".")
+	if h == "" {
+		return "", fmt.Errorf("invalid API URL %q: missing host (did you include https://?)", baseURL)
+	}
+	return h, nil
 }
 
 // IsLoopbackHost reports whether host (with or without a port) is the local
@@ -120,11 +149,16 @@ func IsLoopbackHost(host string) bool {
 // wire in the clear. Every request carries the caller's personal access
 // token, so plaintext HTTP is refused for anything but the local machine.
 func ValidateBaseURL(baseURL string) error {
+	if strings.IndexFunc(baseURL, func(r rune) bool {
+		return unicode.IsSpace(r) || r < 0x20 || r == 0x7f
+	}) >= 0 {
+		return fmt.Errorf("invalid API URL %q: whitespace and control characters are not allowed", baseURL)
+	}
 	u, err := url.Parse(baseURL)
 	if err != nil {
 		return fmt.Errorf("invalid API URL %q: %w", baseURL, err)
 	}
-	if u.Host == "" {
+	if u.Host == "" || strings.TrimRight(u.Hostname(), ".") == "" {
 		return fmt.Errorf("invalid API URL %q: missing host (did you include https://?)", baseURL)
 	}
 	if u.User != nil {
@@ -132,6 +166,11 @@ func ValidateBaseURL(baseURL string) error {
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("invalid API URL %q: query strings and fragments are not allowed in a base URL", baseURL)
+	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg == ".." {
+			return fmt.Errorf("invalid API URL %q: path traversal segments are not allowed", baseURL)
+		}
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "https":
@@ -328,7 +367,7 @@ func statusError(code int, header http.Header, body io.Reader) error {
 		return &StatusError{code, msg + " (422)"}
 	case http.StatusTooManyRequests:
 		s := "rate limited (429)"
-		if ra := header.Get("Retry-After"); ra != "" {
+		if ra := sanitizeText(header.Get("Retry-After")); ra != "" {
 			s += ", retry after " + ra + "s"
 		}
 		return &StatusError{code, s}
@@ -343,10 +382,26 @@ func statusError(code int, header http.Header, body io.Reader) error {
 }
 
 func retryAfter(resp *http.Response) time.Duration {
-	if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s >= 0 {
-		return time.Duration(s) * time.Second
+	raw := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	s, err := strconv.Atoi(raw)
+	if err != nil {
+		// Positive integer overflow means the server asked for an enormous
+		// delay; treat it as exceeding maxRetryAfter rather than falling
+		// back to a short retry wait.
+		if errors.Is(err, strconv.ErrRange) && len(raw) > 0 && raw[0] != '-' {
+			return maxRetryAfter + time.Second
+		}
+		return 2 * time.Second
 	}
-	return 2 * time.Second
+	if s < 0 {
+		return 2 * time.Second
+	}
+	// Compare in seconds before multiplying by time.Second so huge headers
+	// cannot overflow time.Duration (int64) and bypass maxRetryAfter.
+	if s > int(maxRetryAfter/time.Second) {
+		return maxRetryAfter + time.Second
+	}
+	return time.Duration(s) * time.Second
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
@@ -361,7 +416,9 @@ func sleep(ctx context.Context, d time.Duration) error {
 }
 
 // serverMessage extracts the API's {"message": "..."} error body, falling
-// back to fallback when absent.
+// back to fallback when absent. Server text is sanitized of escape sequences
+// and control characters so errors printed to stderr cannot manipulate a
+// user's terminal.
 func serverMessage(body io.Reader, fallback string) string {
 	var payload struct {
 		Message string `json:"message"`
@@ -369,8 +426,27 @@ func serverMessage(body io.Reader, fallback string) string {
 	data, err := io.ReadAll(io.LimitReader(body, 4096))
 	if err == nil {
 		if json.Unmarshal(data, &payload) == nil && payload.Message != "" {
-			return payload.Message
+			if clean := sanitizeText(payload.Message); clean != "" {
+				return clean
+			}
 		}
 	}
 	return fallback
+}
+
+// sanitizeText strips ANSI escape sequences, control characters, and Unicode
+// bidirectional overrides from server-supplied error text and headers.
+func sanitizeText(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		switch {
+		case r == '\t' || r == '\n' || r == '\r' || r == 0x2028 || r == 0x2029:
+			return ' '
+		case r < 0x20, r == 0x7f, r >= 0x80 && r <= 0x9f:
+			return -1
+		case r == 0x061c, r == 0x200e, r == 0x200f,
+			r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
+			return -1
+		}
+		return r
+	}, ansi.Strip(s)))
 }

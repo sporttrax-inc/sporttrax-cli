@@ -149,6 +149,11 @@ func TestToolsAreRegisteredWithSchemas(t *testing.T) {
 		if tool.Description == "" || tool.InputSchema == nil {
 			t.Fatalf("tool %q must have a description and input schema", name)
 		}
+		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint || !tool.Annotations.IdempotentHint ||
+			tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint ||
+			tool.Annotations.OpenWorldHint == nil || !*tool.Annotations.OpenWorldHint {
+			t.Fatalf("tool %q missing read-only/open-world annotations: %+v", name, tool.Annotations)
+		}
 	}
 	if len(byName) != len(want) {
 		t.Fatalf("registered %d tools, expected exactly %d — update this list when adding one", len(byName), len(want))
@@ -537,7 +542,10 @@ func TestToolsRejectNonPositiveIDsBeforeRequest(t *testing.T) {
 		{"get_athlete", map[string]any{"id": 0}},
 		{"get_team", map[string]any{"id": -3}},
 		{"list_results", map[string]any{"meet_id": 4821, "event_id": -1}},
+		{"list_results", map[string]any{"meet_id": 4821, "event_id": 0}},
 		{"list_events", map[string]any{"base_event_id": -1}},
+		{"list_events", map[string]any{"base_event_id": 0}},
+		{"list_events", map[string]any{"multi_event_id": 0}},
 	} {
 		res, err := session.CallTool(context.Background(), &sdk.CallToolParams{Name: tc.tool, Arguments: tc.args})
 		if err == nil && !res.IsError {

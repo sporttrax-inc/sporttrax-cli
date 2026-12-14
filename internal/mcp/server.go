@@ -52,11 +52,42 @@ func boundedLimit(limit int) int {
 	return limit
 }
 
+func readOnlyToolAnnotations() *sdk.ToolAnnotations {
+	destructive := false
+	openWorld := true
+	return &sdk.ToolAnnotations{
+		ReadOnlyHint:    true,
+		DestructiveHint: &destructive,
+		IdempotentHint:  true,
+		OpenWorldHint:   &openWorld,
+	}
+}
+
+func positiveIDSchema[T any]() (*jsonschema.Schema, error) {
+	schema, err := jsonschema.For[T](nil)
+	if err != nil {
+		return nil, err
+	}
+	if prop := schema.Properties["id"]; prop != nil {
+		prop.Minimum = jsonschema.Ptr(1.0)
+	}
+	return schema, nil
+}
+
+func setMinimumOne(schema *jsonschema.Schema, fields ...string) {
+	for _, field := range fields {
+		if prop := schema.Properties[field]; prop != nil {
+			prop.Minimum = jsonschema.Ptr(1.0)
+		}
+	}
+}
+
 type whoamiArgs struct{}
 
 func registerWhoamiTool(s *sdk.Server, client *api.Client) {
 	sdk.AddTool(s, &sdk.Tool{
-		Name: "whoami",
+		Name:        "whoami",
+		Annotations: readOnlyToolAnnotations(),
 		Description: "Return the authenticated SportTrax user (id, name, role), the token's " +
 			"name and abilities, an access block, and the effective rate limits " +
 			"(null = unlimited). Call this first to learn who you are and what " +
@@ -127,9 +158,14 @@ func registerMeetTools(s *sdk.Server, client *api.Client) {
 	if err != nil {
 		panic(err) // static schema construction; fails only on a programming error
 	}
+	getMeetSchema, err := positiveIDSchema[getMeetArgs]()
+	if err != nil {
+		panic(err) // static schema construction; fails only on a programming error
+	}
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "list_meets",
 		InputSchema: meetsSchema,
+		Annotations: readOnlyToolAnnotations(),
 		Description: "List published SportTrax meets, newest first. Returns {data, count, has_more}: " +
 			"data is an array of meet records (id, name, sport, status, is_sanctioned, timezone, " +
 			"first/last_session_starting_at, venue (name, city, state_code)); when has_more is true " +
@@ -167,7 +203,9 @@ func registerMeetTools(s *sdk.Server, client *api.Client) {
 	})
 
 	sdk.AddTool(s, &sdk.Tool{
-		Name: "get_meet",
+		Name:        "get_meet",
+		InputSchema: getMeetSchema,
+		Annotations: readOnlyToolAnnotations(),
 		Description: "Fetch one SportTrax meet by its numeric ID. Returns the full meet " +
 			"record as JSON, including venue and session times.",
 	}, func(ctx context.Context, req *sdk.CallToolRequest, args getMeetArgs) (*sdk.CallToolResult, any, error) {

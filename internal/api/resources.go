@@ -174,6 +174,14 @@ type Result struct {
 
 const maxPerPage = 100 // server cap
 
+var (
+	// Ceilings on cumulative JSON bytes and pages collected across a single
+	// List call, bounding memory and request loops when a broken or hostile
+	// endpoint emits unique cursors indefinitely.
+	maxListBytes = 128 << 20
+	maxListPages = 10000
+)
+
 type page struct {
 	Data  []json.RawMessage `json:"data"`
 	Links struct {
@@ -200,7 +208,11 @@ func (c *Client) List(ctx context.Context, path string, query url.Values, limit 
 
 	res := ListResult{Items: []json.RawMessage{}}
 	seenCursors := map[string]bool{}
-	for {
+	totalBytes := 0
+	for pages := 0; ; pages++ {
+		if pages >= maxListPages {
+			return ListResult{}, fmt.Errorf("response from %s exceeded the %d-page list limit", c.BaseURL, maxListPages)
+		}
 		perPage := maxPerPage
 		if limit > 0 {
 			if remaining := limit - len(res.Items); remaining < perPage {
@@ -212,6 +224,12 @@ func (c *Client) List(ctx context.Context, path string, query url.Values, limit 
 		var p page
 		if err := c.Get(ctx, path, q, &p); err != nil {
 			return ListResult{}, err
+		}
+		for _, item := range p.Data {
+			totalBytes += len(item)
+			if totalBytes > maxListBytes {
+				return ListResult{}, fmt.Errorf("response from %s exceeded the %d MB list limit", c.BaseURL, maxListBytes>>20)
+			}
 		}
 		res.Items = append(res.Items, p.Data...)
 

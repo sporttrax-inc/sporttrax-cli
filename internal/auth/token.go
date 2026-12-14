@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"unicode"
 
 	"github.com/zalando/go-keyring"
 
@@ -43,6 +45,22 @@ var ErrNotFound = errors.New("no token found")
 // target host is not one the user has vouched for.
 var ErrHostNotAllowed = errors.New("token not allowed for this host")
 
+// ValidateToken trims surrounding whitespace from a personal access token and
+// rejects empty values, internal whitespace, or control characters that would
+// produce an invalid Authorization header.
+func ValidateToken(raw string) (string, error) {
+	token := strings.TrimSpace(raw)
+	if token == "" {
+		return "", errors.New("no token provided")
+	}
+	for _, r := range token {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return "", errors.New("invalid token: must not contain whitespace or control characters")
+		}
+	}
+	return token, nil
+}
+
 // envTokenAllowed reports whether the SPORTTRAX_API_TOKEN env var may be
 // sent to host. Stored tokens are keyed by host and so can only ever reach
 // the host they were saved for; the env var has no such binding, which
@@ -69,20 +87,29 @@ func envTokenAllowed(host string) (bool, error) {
 // Token returns the token for host and where it came from.
 func Token(host string) (string, Source, error) {
 	host = strings.ToLower(host)
-	envToken := os.Getenv(EnvToken)
+	rawEnvToken := os.Getenv(EnvToken)
+	envToken := strings.TrimSpace(rawEnvToken)
 	if envToken != "" {
 		allowed, err := envTokenAllowed(host)
 		if err != nil {
 			return "", SourceNone, err
 		}
 		if allowed {
-			return envToken, SourceEnv, nil
+			valid, err := ValidateToken(envToken)
+			if err != nil {
+				return "", SourceNone, fmt.Errorf("%s: %w", EnvToken, err)
+			}
+			return valid, SourceEnv, nil
 		}
 		// Not allowed here, but a stored token is bound to this host by
 		// construction, so it is still safe to fall through to one.
 	}
 	if t, source, ok := storedToken(host); ok {
-		return t, source, nil
+		valid, err := ValidateToken(t)
+		if err != nil {
+			return "", SourceNone, fmt.Errorf("stored token for %s: %w", host, err)
+		}
+		return valid, source, nil
 	}
 	if envToken != "" {
 		return "", SourceNone, fmt.Errorf(
@@ -110,7 +137,13 @@ func storedToken(host string) (string, Source, bool) {
 // one is in the keychain) so StoredHosts can enumerate environments.
 func Save(host, token string) (Source, error) {
 	host = strings.ToLower(host)
-	if err := keyring.Set(keyringService, host, token); err == nil {
+	valid, err := ValidateToken(token)
+	if err != nil {
+		return SourceNone, err
+	}
+	token = valid
+	keyringErr := keyring.Set(keyringService, host, token)
+	if keyringErr == nil {
 		if err := saveFileToken(host, ""); err != nil {
 			// Roll back the keychain write so Save never leaves a
 			// half-committed credential behind on error.
@@ -119,7 +152,21 @@ func Save(host, token string) (Source, error) {
 		}
 		return SourceKeychain, nil
 	}
-	if err := saveFileToken(host, token); err != nil {
+	hosts, path, err := readHosts()
+	if err != nil {
+		return SourceNone, err
+	}
+	// If this host already has a keychain marker, refuse to silently fall
+	// back to a plaintext file: when the keychain unlocks later, the old
+	// keychain token would shadow the new file token while leaving the new
+	// secret sitting in plaintext on disk.
+	if existing, ok := hosts[host]; ok && existing.Token == "" {
+		return SourceNone, fmt.Errorf(
+			"system keychain unavailable for %s (which already uses keychain storage); unlock the keychain or log out before retrying: %w",
+			host, keyringErr)
+	}
+	hosts[host] = hostEntry{Token: token}
+	if err := writeHosts(path, hosts); err != nil {
 		return SourceNone, err
 	}
 	return SourceFile, nil
@@ -143,7 +190,8 @@ func StoredHosts() []string {
 func Delete(host string) ([]Source, error) {
 	host = strings.ToLower(host)
 	var removed []Source
-	if err := keyring.Delete(keyringService, host); err == nil {
+	keyringErr := keyring.Delete(keyringService, host)
+	if keyringErr == nil {
 		removed = append(removed, SourceKeychain)
 	}
 	hosts, path, err := readHosts()
@@ -151,6 +199,13 @@ func Delete(host string) ([]Source, error) {
 		return removed, err
 	}
 	if entry, ok := hosts[host]; ok {
+		// An empty token marks a keychain-backed entry. If deleting from the
+		// keychain failed for a reason other than ErrNotFound (e.g., locked
+		// keychain), keep the marker and fail rather than reporting success
+		// while the credential remains active in the keychain.
+		if entry.Token == "" && keyringErr != nil && !errors.Is(keyringErr, keyring.ErrNotFound) {
+			return removed, fmt.Errorf("removing token for %s from system keychain: %w", host, keyringErr)
+		}
 		delete(hosts, host)
 		if err := writeHosts(path, hosts); err != nil {
 			return removed, err
@@ -166,10 +221,11 @@ func Delete(host string) ([]Source, error) {
 
 // Mask returns a display-safe form of a token.
 func Mask(token string) string {
-	if len(token) < 12 {
+	runes := []rune(token)
+	if len(runes) < 12 {
 		return "****"
 	}
-	return token[:4] + "…" + token[len(token)-4:]
+	return string(runes[:4]) + "…" + string(runes[len(runes)-4:])
 }
 
 // ConfigFile returns the path of the fallback token file.
@@ -239,6 +295,12 @@ func writeHosts(path string, hosts map[string]hostEntry) error {
 			_ = os.Remove(tmpPath)
 		}
 	}()
+	if runtime.GOOS != "windows" {
+		if err := tmp.Chmod(0o600); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return err
@@ -246,7 +308,6 @@ func writeHosts(path string, hosts map[string]hostEntry) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	restrict(tmpPath)
 	if err := os.Rename(tmpPath, path); err != nil {
 		return err
 	}
@@ -256,10 +317,11 @@ func writeHosts(path string, hosts map[string]hostEntry) error {
 
 // restrict narrows path to owner-only when it is readable by anyone else,
 // best-effort: on Windows the mode bits are not meaningful and the
-// keychain is the primary store there anyway.
+// keychain is the primary store there anyway. Uses Lstat so symlinks are
+// never followed to chmod another target.
 func restrict(path string) {
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm()&0o077 == 0 {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0o077 == 0 {
 		return
 	}
 	_ = os.Chmod(path, 0o600)

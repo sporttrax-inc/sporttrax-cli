@@ -309,3 +309,80 @@ func TestReadHostsNormalizesLegacyMixedCaseKeys(t *testing.T) {
 		t.Fatalf("Delete(lowercase) = %v err=%v, want [SourceFile]", removed, err)
 	}
 }
+
+func TestValidateTokenAndEnvTrimming(t *testing.T) {
+	setupIsolated(t)
+
+	got, err := ValidateToken("  1|abc123\n")
+	if err != nil || got != "1|abc123" {
+		t.Fatalf("ValidateToken trimmed = %q err=%v, want 1|abc123", got, err)
+	}
+	for _, bad := range []string{"", "   \n", "1|abc def", "1|abc\ndef", "1|abc\x00def"} {
+		if _, err := ValidateToken(bad); err == nil {
+			t.Errorf("ValidateToken(%q) = nil, want error", bad)
+		}
+	}
+
+	t.Setenv(EnvToken, "1|envtoken\n")
+	tok, src, err := Token("sporttrax.com")
+	if err != nil || tok != "1|envtoken" || src != SourceEnv {
+		t.Fatalf("Token with trailing newline = %q/%q err=%v, want trimmed token", tok, src, err)
+	}
+
+	t.Setenv(EnvToken, "1|bad\ntoken")
+	if _, _, err := Token("sporttrax.com"); err == nil {
+		t.Fatal("Token must reject env token containing internal newline")
+	}
+}
+
+func TestDeleteFailsWhenKeychainErrorLeavesCredentialBehind(t *testing.T) {
+	setupIsolated(t)
+
+	if _, err := Save("sporttrax.com", "1|secret"); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	// Simulate a locked keychain on logout.
+	keyring.MockInitWithError(errors.New("keychain locked"))
+	if _, err := Delete("sporttrax.com"); err == nil {
+		t.Fatal("Delete must fail when keychain deletion fails for a keychain-backed host")
+	}
+	// The host marker must remain in hosts.json so the host stays visible.
+	if !slices.Contains(StoredHosts(), "sporttrax.com") {
+		t.Fatal("host marker must not be removed when keychain deletion failed")
+	}
+}
+
+func TestSaveRefusesPlaintextDowngradeForKeychainHost(t *testing.T) {
+	setupIsolated(t)
+
+	if _, err := Save("sporttrax.com", "1|original"); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	keyring.MockInitWithError(errors.New("keychain locked"))
+	if _, err := Save("sporttrax.com", "1|replacement"); err == nil {
+		t.Fatal("Save must refuse to silently downgrade a keychain-backed host to plaintext hosts.json")
+	}
+}
+
+func TestRestrictDoesNotFollowSymlink(t *testing.T) {
+	if filepath.Separator != '/' {
+		t.Skip("symlinks/mode bits test is Unix-only")
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.txt")
+	if err := os.WriteFile(target, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.json")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	restrict(link)
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o644 {
+		t.Fatalf("restrict followed symlink and changed target mode to %#o", perm)
+	}
+}

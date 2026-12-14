@@ -11,6 +11,7 @@ import (
 	"github.com/sporttrax-inc/sporttrax-cli/internal/api"
 	"github.com/sporttrax-inc/sporttrax-cli/internal/auth"
 	"github.com/sporttrax-inc/sporttrax-cli/internal/config"
+	"github.com/sporttrax-inc/sporttrax-cli/internal/ui"
 )
 
 const (
@@ -190,7 +191,7 @@ func checkInsecure(cmd *cobra.Command, apiURL string, fromFlag bool) error {
 			"refusing to disable TLS certificate verification for %s: it has a valid certificate — remove `insecure` for this environment", host)
 	case !api.IsLoopbackHost(host):
 		fmt.Fprintf(cmd.ErrOrStderr(),
-			"warning: TLS certificate verification disabled for %s — your token is exposed to interception\n", host)
+			"warning: TLS certificate verification disabled for %s — your token is exposed to interception\n", ui.Sanitize(host))
 	case fromFlag:
 		fmt.Fprintln(cmd.ErrOrStderr(), "warning: TLS certificate verification disabled")
 	}

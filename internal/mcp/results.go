@@ -56,6 +56,7 @@ func listResultsSchema() (*jsonschema.Schema, error) {
 	schema.Properties["sort"].Enum = enumOf(api.ResultSorts...)
 	schema.Properties["from"].Pattern = datePattern
 	schema.Properties["to"].Pattern = datePattern
+	setMinimumOne(schema, "meet_id", "athlete_id", "team_id", "event_id", "base_event_id")
 	return schema, nil
 }
 
@@ -64,9 +65,14 @@ func registerResultTools(s *sdk.Server, client *api.Client) {
 	if err != nil {
 		panic(err) // static schema construction; fails only on a programming error
 	}
+	getResultSchema, err := positiveIDSchema[getResultArgs]()
+	if err != nil {
+		panic(err) // static schema construction; fails only on a programming error
+	}
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "list_results",
 		InputSchema: resultsSchema,
+		Annotations: readOnlyToolAnnotations(),
 		Description: "List competition results, requiring at least one anchor (meet_id, athlete_id, or " +
 			"team_id). Returns {data, count, has_more}; when has_more is true the window was truncated " +
 			"at limit — raise limit before summarizing as complete. data records: ids (meet/athlete/" +
@@ -149,7 +155,9 @@ func registerResultTools(s *sdk.Server, client *api.Client) {
 	})
 
 	sdk.AddTool(s, &sdk.Tool{
-		Name: "get_result",
+		Name:        "get_result",
+		InputSchema: getResultSchema,
+		Annotations: readOnlyToolAnnotations(),
 		Description: "Fetch one competition result by its numeric ID. Returns the full result " +
 			"record as JSON, including the mark, athlete, team, and placement details.",
 	}, func(ctx context.Context, req *sdk.CallToolRequest, args getResultArgs) (*sdk.CallToolResult, any, error) {

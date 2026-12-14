@@ -33,6 +33,8 @@ func TestSanitizeStripsTerminalControlSequences(t *testing.T) {
 		"\x1b[31mRED\x1b[0m":            "RED",         // color
 		"Boise\tID":                     "Boise ID",    // would break TSV framing
 		"line1\nline2":                  "line1 line2", // would forge a row
+		"line1\u2028line2\u2029line3":   "line1 line2 line3",
+		"Safe\u202eSpoof\u2066Name":     "SafeSpoofName", // Unicode BiDi overrides
 		"State Championship":            "State Championship",
 		"Ana Ruiz — Sprint 100m (élan)": "Ana Ruiz — Sprint 100m (élan)", // non-ASCII survives
 	}
@@ -121,6 +123,13 @@ func TestCSVNeutralizesFormulaInjection(t *testing.T) {
 		`-cmd|' /c calc'!A0`:                 `'-cmd|' /c calc'!A0`,
 		` =HYPERLINK("http://evil","click")`: `' =HYPERLINK("http://evil","click")`,
 		`  +1+1`:                             `'  +1+1`,
+		"\u00a0=1+1":                         "'\u00a0=1+1",
+		"\ufeff=1+1":                         "'\ufeff=1+1",
+		"-Inf":                               "'-Inf",
+		"-Infinity":                          "'-Infinity",
+		"-NaN":                               "'-NaN",
+		"-0x1p0":                             "'-0x1p0",
+		"-1_000":                             "'-1_000",
 	}
 	// Negative numbers are data here (wind, points), not formulas —
 	// quoting them as text would break every spreadsheet that reads them.

@@ -71,6 +71,8 @@ func init() {
 	rootCmd.AddCommand(authCmd)
 }
 
+const maxTokenInputBytes = 8192
+
 func runAuthLogin(cmd *cobra.Command, args []string) error {
 	if err := rejectStructuredFlags(cmd); err != nil {
 		return err
@@ -85,20 +87,22 @@ func runAuthLogin(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	token, err := readLoginToken(cmd, baseURL)
+	rawToken, err := readLoginToken(cmd, baseURL)
 	if err != nil {
 		return err
 	}
-	if token == "" {
-		return errors.New("no token provided")
+	token, err := auth.ValidateToken(rawToken)
+	if err != nil {
+		return err
 	}
 
 	client := newClient(cmd, env, token)
 	var me api.Me
 	var validateErr error
+	safeBaseURL := ui.Sanitize(baseURL)
 	if ui.IsTTY(cmd.OutOrStdout()) {
 		spinErr := spinner.New().
-			Title("Validating token against " + baseURL + "...").
+			Title("Validating token against " + safeBaseURL + "...").
 			Context(cmd.Context()).
 			Action(func() { me, _, validateErr = client.MeInfo(cmd.Context()) }).
 			Run()
@@ -109,7 +113,7 @@ func runAuthLogin(cmd *cobra.Command, args []string) error {
 			return spinErr
 		}
 	} else {
-		fmt.Fprintf(cmd.OutOrStdout(), "Validating token against %s...\n", baseURL)
+		fmt.Fprintf(cmd.OutOrStdout(), "Validating token against %s...\n", safeBaseURL)
 		me, _, validateErr = client.MeInfo(cmd.Context())
 	}
 	if validateErr != nil {
@@ -135,9 +139,12 @@ func readLoginToken(cmd *cobra.Command, baseURL string) (string, error) {
 	stdinIsTTY := isFile && term.IsTerminal(int(stdinFile.Fd()))
 
 	if withToken || !stdinIsTTY {
-		data, err := io.ReadAll(in)
+		data, err := io.ReadAll(io.LimitReader(in, maxTokenInputBytes+1))
 		if err != nil {
 			return "", err
+		}
+		if len(data) > maxTokenInputBytes {
+			return "", fmt.Errorf("token input exceeded the %d-byte limit", maxTokenInputBytes)
 		}
 		return strings.TrimSpace(string(data)), nil
 	}
@@ -262,7 +269,7 @@ func runAuthStatus(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Fprintf(out, "Host:   %s\n", ui.Sanitize(host))
-	fmt.Fprintf(out, "Token:  %s (from %s)\n", status.Token, status.TokenSource)
+	fmt.Fprintf(out, "Token:  %s (from %s)\n", ui.Sanitize(status.Token), status.TokenSource)
 	if validateErr != nil {
 		fmt.Fprintln(out, "Status: ✗ invalid")
 		return validateErr
@@ -287,6 +294,9 @@ func printOtherHosts(out io.Writer, current string) {
 		return
 	}
 	sort.Strings(others)
+	for i, h := range others {
+		others[i] = ui.Sanitize(h)
+	}
 	fmt.Fprintf(out, "\nAlso logged in to: %s (select with --env or --api-url)\n", strings.Join(others, ", "))
 }
 
@@ -308,11 +318,12 @@ func runAuthLogout(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	safeHost := ui.Sanitize(host)
 	if len(removed) == 0 {
-		fmt.Fprintf(out, "No stored token for %s\n", host)
+		fmt.Fprintf(out, "No stored token for %s\n", safeHost)
 	} else {
 		for _, source := range removed {
-			fmt.Fprintf(out, "✓ Removed token for %s from %s\n", host, source)
+			fmt.Fprintf(out, "✓ Removed token for %s from %s\n", safeHost, source)
 		}
 	}
 	if os.Getenv(auth.EnvToken) != "" {
